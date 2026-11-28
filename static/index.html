@@ -1,0 +1,203 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>RapidPassNOW</title>
+    <style>
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            min-height: 100vh;
+            margin: 0;
+            background-color: #f0f2f5;
+            color: #1c1e21;
+        }
+        .container {
+            background: white;
+            padding: 2rem;
+            border-radius: 12px;
+            box-shadow: 0 4px 12px rgba(0,0,0,0.1);
+            width: 90%;
+            max-width: 400px;
+            text-align: center;
+        }
+        h1 { color: #007bff; margin-bottom: 1rem; }
+        p { color: #606770; margin-bottom: 1.5rem; }
+        button {
+            background-color: #007bff;
+            color: white;
+            border: none;
+            padding: 12px 24px;
+            font-size: 1rem;
+            border-radius: 6px;
+            cursor: pointer;
+            width: 100%;
+            transition: background-color 0.2s;
+        }
+        button:hover { background-color: #0056b3; }
+        button:disabled { background-color: #ccc; cursor: not-allowed; }
+        #result {
+            margin-top: 1.5rem;
+            text-align: left;
+            padding: 1rem;
+            border-top: 1px solid #ddd;
+            display: none;
+        }
+        .station-info { margin-bottom: 0.5rem; }
+        .label { font-weight: bold; color: #4b4f56; }
+        .drive-btn {
+            background-color: #28a745;
+            margin-top: 1rem;
+            display: block;
+            text-align: center;
+            text-decoration: none;
+        }
+        .drive-btn:hover { background-color: #218838; }
+        .error { color: #dc3545; margin-top: 1rem; font-size: 0.9rem; }
+        .sync-section {
+            margin-top: 2rem;
+            font-size: 0.8rem;
+            opacity: 0.6;
+        }
+        .sync-btn {
+            background-color: #6c757d;
+            padding: 5px 10px;
+            font-size: 0.7rem;
+            width: auto;
+        }
+    </style>
+</head>
+<body>
+
+<div class="container">
+    <h1>RapidPassNOW</h1>
+    <p>Find the nearest RapidPass station instantly.</p>
+    
+    <button id="find-btn">Find Nearest Station</button>
+    
+    <div id="error-msg" class="error"></div>
+
+    <div id="result">
+        <div class="station-info"><span class="label">Station:</span> <span id="st-city"></span>, <span id="st-desc"></span></div>
+        <div class="station-info"><span class="label">County:</span> <span id="st-county"></span></div>
+        <div class="station-info"><span class="label">Time:</span> <span id="st-time"></span></div>
+        <div class="station-info"><span class="label">Distance:</span> <span id="st-dist"></span> km</div>
+        <a id="drive-btn" href="#" target="_blank" class="drive-btn" style="display: none;">Drive There</a>
+    </div>
+
+    <div class="sync-section">
+        <button id="sync-btn" class="sync-btn">Sync Data (Admin)</button>
+    </div>
+</div>
+
+<script>
+    const findBtn = document.getElementById('find-btn');
+    const syncBtn = document.getElementById('sync-btn');
+    const resultDiv = document.getElementById('result');
+    const errorMsg = document.getElementById('error-msg');
+    
+    const stCity = document.getElementById('st-city');
+    const stDesc = document.getElementById('st-desc');
+    const stCounty = document.getElementById('st-county');
+    const stTime = document.getElementById('st-time');
+    const stDist = document.getElementById('st-dist');
+    const driveBtn = document.getElementById('drive-btn');
+
+    findBtn.addEventListener('click', () => {
+        errorMsg.textContent = '';
+        resultDiv.style.display = 'none';
+        
+        if (!navigator.geolocation) {
+            errorMsg.textContent = 'Geolocation is not supported by your browser.';
+            return;
+        }
+
+        findBtn.disabled = true;
+        findBtn.textContent = 'Locating...';
+
+        navigator.geolocation.getCurrentPosition(
+            (position) => {
+                const lat = position.coords.latitude;
+                const lon = position.coords.longitude;
+                fetchNearest(lat, lon);
+            },
+            (error) => {
+                findBtn.disabled = false;
+                findBtn.textContent = 'Find Nearest Station';
+                switch (error.code) {
+                    case error.PERMISSION_DENIED:
+                        errorMsg.textContent = 'User denied the request for Geolocation.';
+                        break;
+                    case error.POSITION_UNAVAILABLE:
+                        errorMsg.textContent = 'Location information is unavailable.';
+                        break;
+                    case error.TIMEOUT:
+                        errorMsg.textContent = 'The request to get user location timed out.';
+                        break;
+                    default:
+                        errorMsg.textContent = 'An unknown error occurred.';
+                        break;
+                }
+            }
+        );
+    });
+
+    async function fetchNearest(lat, lon) {
+        try {
+            const response = await fetch(`/nearest?lat=${lat}&lon=${lon}`);
+            if (!response.ok) {
+                const errData = await response.json();
+                throw new Error(errData.detail || 'Failed to fetch nearest station');
+            }
+            const data = await response.json();
+            displayResult(data);
+        } catch (err) {
+            errorMsg.textContent = err.message;
+        } finally {
+            findBtn.disabled = false;
+            findBtn.textContent = 'Find Nearest Station';
+        }
+    }
+
+    function displayResult(data) {
+        const station = data.station;
+        stCity.textContent = station.city;
+        stDesc.textContent = station.description;
+        stCounty.textContent = station.county;
+        stTime.textContent = `${station.start_time} - ${station.end_time}`;
+        stDist.textContent = data.distance_km;
+        
+        driveBtn.href = station.google_maps_url;
+        driveBtn.style.display = 'block';
+        
+        resultDiv.style.display = 'block';
+    }
+
+    syncBtn.addEventListener('click', async () => {
+        syncBtn.disabled = true;
+        syncBtn.textContent = 'Syncing...';
+        errorMsg.textContent = '';
+        
+        try {
+            const response = await fetch('/sync', { method: 'POST' });
+            if (!response.ok) {
+                const errData = await response.json();
+                throw new Error(errData.detail || 'Sync failed');
+            }
+            alert('Sync successful!');
+        } catch (err) {
+            alert('Sync failed: ' + err.message);
+        } finally {
+            syncBtn.disabled = false;
+            syncBtn.textContent = 'Sync Data (Admin)';
+        }
+    });
+</script>
+
+</body>
+</html>
+
