@@ -1,22 +1,26 @@
-import math
+import datetime
+import contextlib
 from typing import Optional
 from fastapi import FastAPI, Depends, HTTPException
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy.orm import Session
-from pydantic import BaseModel
-import datetime
+from pydantic import BaseModel, ConfigDict
 
 from database import get_db, init_db, Station, purge_expired_stations
 from scraper import scrape_locations
+from utils import haversine
 
-app = FastAPI(title="RapidPassNOW API")
-
-# Initialize DB on startup
-@app.on_event("startup")
-def startup_event():
+@contextlib.asynccontextmanager
+async def lifespan(app: FastAPI):
+    # Startup: Initialize DB
     init_db()
+    yield
+    # Shutdown: (any cleanup if needed)
+
+app = FastAPI(title="RapidPassNOW API", lifespan=lifespan)
 
 # Pydantic models for API
+
 class StationResponse(BaseModel):
     id: int
     date: datetime.date
@@ -29,28 +33,11 @@ class StationResponse(BaseModel):
     latitude: Optional[float]
     longitude: Optional[float]
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 class NearestResponse(BaseModel):
     station: StationResponse
     distance_km: float
-
-def haversine(lat1, lon1, lat2, lon2):
-    """
-    Calculate the great circle distance between two points 
-    on the earth (specified in decimal degrees)
-    """
-    # Convert decimal degrees to radians 
-    lat1, lon1, lat2, lon2 = map(math.radians, [lat1, lon1, lat2, lon2])
-
-    # Haversine formula 
-    dlon = lon2 - lon1 
-    dlat = lat2 - lat1 
-    a = math.sin(dlat/2)**2 + math.cos(lat1) * math.cos(lat2) * math.sin(dlon/2)**2
-    c = 2 * math.asin(math.sqrt(a)) 
-    r = 6371 # Radius of earth in kilometers. Use 3956 for miles
-    return c * r
 
 @app.post("/sync")
 def sync_data(db: Session = Depends(get_db)):
