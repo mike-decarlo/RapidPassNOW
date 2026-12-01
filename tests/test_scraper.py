@@ -1,5 +1,6 @@
 """Tests for ``scraper.py``. The HTTP request is always mocked."""
 
+import datetime
 import runpy
 from unittest.mock import patch
 
@@ -7,7 +8,7 @@ import pytest
 import requests
 
 from database import Station, SystemMetadata
-from scraper import URL, parse_google_maps_url, scrape_locations
+from scraper import URL, ScrapeError, parse_google_maps_url, scrape_locations
 from tests.helpers import (
     MAP_COORDINATES, MAP_URL, PROJECT_ROOT, days_from_now, make_page, make_row,
     make_station,
@@ -140,11 +141,6 @@ def test_bad_rows_are_skipped(scrape, bad_row):
     assert [s.description for s in stations] == ['A', 'B']
 
 
-def test_header_row_is_not_a_station(scrape):
-    """A table with only a header saves nothing."""
-    assert scrape() == []
-
-
 def test_station_without_coordinates_is_saved(scrape):
     """A link that can't be parsed still saves the station, without coordinates."""
     (station,) = scrape(make_row(link='<a href="https://maps.app.goo.gl/x">Map</a>'))
@@ -215,7 +211,6 @@ def test_running_scraper_directly_reports_errors(mock_get, capsys):
     assert 'An error occurred: offline' in capsys.readouterr().out
 
 
-@pytest.mark.xfail(strict=True, reason='requests.get has no timeout, so it can hang')
 @patch('scraper.requests.get', return_value=make_page(make_row()))
 def test_request_has_timeout(mock_get, db_session):
     """The request can't hang forever."""
@@ -223,13 +218,11 @@ def test_request_has_timeout(mock_get, db_session):
     assert mock_get.call_args.kwargs.get('timeout')
 
 
-@pytest.mark.xfail(strict=True, reason='pending rows are not flushed before the duplicate check')
 def test_duplicate_rows_on_one_page_are_saved_once(scrape):
     """The same visit listed twice is stored once."""
     assert len(scrape(make_row(), make_row())) == 1
 
 
-@pytest.mark.xfail(strict=True, reason='existing rows are never updated')
 def test_changed_hours_are_updated(scrape):
     """A new closing time on the site replaces the stored one."""
     scrape(make_row(end='19:00'))
@@ -237,7 +230,6 @@ def test_changed_hours_are_updated(scrape):
     assert station.end_time == '15:00'
 
 
-@pytest.mark.xfail(strict=True, reason='visits removed from the site are never deleted')
 def test_cancelled_visits_are_removed(scrape):
     """A visit that disappears from the site is no longer offered."""
     scrape(make_row(description='Cancelled'), make_row(description='Kept'))
@@ -245,13 +237,74 @@ def test_cancelled_visits_are_removed(scrape):
     assert [s.description for s in stations] == ['Kept']
 
 
-@pytest.mark.xfail(strict=True, reason='success is recorded even if no row was usable')
-def test_scrape_with_no_usable_rows_is_not_a_success(db_session):
-    """If the site's layout changes, the scrape isn't recorded as successful."""
-    page = make_page('<tr><td>new</td><td>layout</td></tr>')
-    with patch('scraper.requests.get', return_value=page):
-        try:
-            scrape_locations(db_session)
-        except Exception:
-            db_session.rollback()  # raising would be a valid way to report this
-    assert db_session.query(SystemMetadata).count() == 0
+@pytest.mark.parametrize('rows', [[], ['<tr><td>new</td><td>layout</td></tr>']])
+def test_scrape_with_no_usable_rows_changes_nothing(scrape, db_session, rows):
+    """If the site's layout changes, the scrape fails and the data is kept."""
+    scrape(make_row())
+    metadata = db_session.query(SystemMetadata).one()
+    metadata.value = 'earlier'
+    db_session.commit()
+
+    with pytest.raises(ScrapeError, match='no usable rows'):
+        scrape(*rows)
+    db_session.rollback()
+
+    assert db_session.query(Station).count() == 1
+    assert db_session.query(SystemMetadata).one().value == 'earlier'
+
+
+def test_cancelled_visits_are_kept_if_a_row_is_unreadable(scrape):
+    """A missing visit might be the unreadable row, so it isn't removed."""
+    scrape(make_row(description='Missing'), make_row(description='Kept'))
+    stations = scrape(make_row(description='Kept'), make_row(date='unreadable'))
+    assert [s.description for s in stations] == ['Missing', 'Kept']
+
+
+@pytest.mark.parametrize('days, kept', [(0, True), (1, False)])
+def test_only_future_visits_are_removed(scrape, db_session, monkeypatch, days, kept):
+    """A visit today stays even if the site stops listing it."""
+    noon = datetime.datetime.combine(days_from_now(0), datetime.time(12))
+    monkeypatch.setattr('scraper.virginia_now', lambda: noon)
+    db_session.add(make_station(date=days_from_now(days), description='Unlisted'))
+    db_session.commit()
+    found = {s.description for s in scrape(make_row())}
+    assert ('Unlisted' in found) is kept
+
+
+def test_changed_start_time_replaces_visit(scrape):
+    """A visit moved to another time doesn't leave the old one behind."""
+    scrape(make_row(start='6:00'))
+    (station,) = scrape(make_row(start='7:00'))
+    assert station.start_time == '7:00'
+
+
+def test_update_keeps_id(scrape):
+    """Updating a visit changes the stored row instead of replacing it."""
+    (station,) = scrape(make_row(end='19:00'))
+    original = station.id
+    (station,) = scrape(make_row(end='15:00'))
+    assert station.id == original
+
+
+def test_changed_link_updates_coordinates(scrape):
+    """A new map link moves the station."""
+    scrape(make_row())
+    link = '<a href="http://maps.google.com/maps?q=38.5,-77.5">Map</a>'
+    (station,) = scrape(make_row(link=link))
+    assert station.google_maps_url.endswith('q=38.5,-77.5')
+    assert (station.latitude, station.longitude) == (38.5, -77.5)
+
+
+def test_changed_county_and_city_are_updated(scrape, db_session, future_date):
+    """Corrections to the county and city are picked up."""
+    db_session.add(make_station(date=future_date, county='Wrong', city='Wrong'))
+    db_session.commit()
+    (station,) = scrape(make_row(future_date))
+    assert (station.county, station.city) == ('Fairfax', 'Oakton')
+
+
+def test_duplicates_already_stored_are_removed(scrape, db_session, future_date):
+    """Duplicates saved by earlier versions are cleaned up."""
+    db_session.add_all([make_station(date=future_date) for _ in range(3)])
+    db_session.commit()
+    assert len(scrape(make_row(future_date))) == 1

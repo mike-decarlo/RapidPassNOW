@@ -124,13 +124,6 @@ def test_get_nearest_rejects_missing_or_non_numeric_input(client, query):
     assert client.get(f'/nearest{query}').status_code == 422
 
 
-def test_get_nearest_with_nan_finds_nothing(client, db_session):
-    """NaN is never nearer than anything, so the result is 404."""
-    db_session.add(make_station())
-    db_session.commit()
-    assert client.get('/nearest?lat=nan&lon=nan').status_code == 404
-
-
 def test_sync_requires_post(client):
     """Visiting ``/sync`` in a browser must not queue a scrape."""
     with patch('tasks.run_scrape_task.delay') as delay:
@@ -163,19 +156,27 @@ def test_failed_sync_keeps_last_good_data(
     assert client.get('/nearest?lat=38.8&lon=-77.3').status_code == 200
 
 
-@pytest.mark.xfail(strict=True, reason='/nearest does not validate coordinate ranges')
-@pytest.mark.parametrize('query', ['lat=91&lon=0', 'lat=0&lon=181'])
-def test_get_nearest_rejects_out_of_range_input(client, query):
-    """Impossible coordinates give a validation error."""
-    assert client.get(f'/nearest?{query}').status_code == 422
-
-
-@pytest.mark.xfail(strict=True, raises=ValueError, reason='infinity crashes haversine')
-def test_get_nearest_rejects_infinity(client, db_session):
-    """Infinite coordinates give a validation error."""
+@pytest.mark.parametrize('name', ['lat', 'lon'])
+@pytest.mark.parametrize('value', ['inf', '-inf', 'nan', '1e400', '181', '-181'])
+def test_get_nearest_rejects_impossible_values(client, db_session, name, value):
+    """Infinite, NaN and out-of-range coordinates give a validation error."""
     db_session.add(make_station())
     db_session.commit()
-    assert client.get('/nearest?lat=inf&lon=0').status_code == 422
+    query = {'lat': '0', 'lon': '0', name: value}
+    response = client.get('/nearest', params=query)
+    assert response.status_code == 422
+    assert response.json()['detail'][0]['loc'] == ['query', name]
+
+
+@pytest.mark.parametrize('lat, lon, status', [
+    (90, 180, 200), (-90, -180, 200),
+    (90.001, 0, 422), (-90.001, 0, 422), (0, 180.001, 422), (0, -180.001, 422),
+])
+def test_get_nearest_coordinate_limits(client, db_session, lat, lon, status):
+    """The limits themselves are valid; anything beyond them is not."""
+    db_session.add(make_station())
+    db_session.commit()
+    assert client.get(f'/nearest?lat={lat}&lon={lon}').status_code == status
 
 
 def test_get_nearest_skips_stations_closed_for_the_day(client, db_session):

@@ -12,8 +12,8 @@ running. Run ``python main.py`` for the API alone on port 9000, or
 
 import datetime
 import contextlib
-from typing import Optional
-from fastapi import FastAPI, Depends, HTTPException
+from typing import Annotated, Optional
+from fastapi import FastAPI, Depends, HTTPException, Query
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy.orm import Session
 from pydantic import BaseModel, ConfigDict
@@ -75,6 +75,10 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="RapidPassNOW API", lifespan=lifespan)
 
+# Validated query parameters; infinity and NaN are rejected too
+Latitude = Annotated[float, Query(ge=-90, le=90, allow_inf_nan=False)]
+Longitude = Annotated[float, Query(ge=-180, le=180, allow_inf_nan=False)]
+
 # Pydantic models for API
 
 class StationResponse(BaseModel):
@@ -117,13 +121,14 @@ def sync_data():
         raise HTTPException(status_code=500, detail=str(e))
 
 @app.get("/nearest", response_model=NearestResponse)
-def get_nearest(lat: float, lon: float, db: Session = Depends(get_db)):
+def get_nearest(lat: Latitude, lon: Longitude, db: Session = Depends(get_db)):
     """Find the soonest station, choosing the closest if several are equally soon.
 
     Considers stations dated today or later, in Virginia time, that have coordinates
     and haven't already closed. Stations open now come first, then those opening later
     today, then future dates, soonest first. A farther station can therefore be
-    returned over a closer one that isn't open yet. Responds with 404 if there are none.
+    returned over a closer one that isn't open yet. Responds with 404 if there are none,
+    and 422 if the coordinates are missing or impossible.
     """
     now = virginia_now()
     
@@ -141,30 +146,19 @@ def get_nearest(lat: float, lon: float, db: Session = Depends(get_db)):
     if not stations:
         raise HTTPException(status_code=404, detail="No valid stations found.")
 
-    nearest_station = None
-    min_distance = float('inf')
-    best_rank = None
-
-    for station in stations:
-        dist = haversine(lat, lon, station.latitude, station.longitude)
-        if not dist < float('inf'):  # NaN input
-            continue
-        # Soonest first; distance only decides between equally soon visits
-        rank = (
+    def rank(station):
+        """Sort key: soonest first, then closest."""
+        return (
             visit_priority(station.date, station.start_time, station.end_time, now),
-            dist,
+            haversine(lat, lon, station.latitude, station.longitude),
         )
-        if best_rank is None or rank < best_rank:
-            best_rank = rank
-            min_distance = dist
-            nearest_station = station
 
-    if not nearest_station:
-        raise HTTPException(status_code=404, detail="Could not find the nearest station.")
+    nearest_station = min(stations, key=rank)
+    distance = haversine(lat, lon, nearest_station.latitude, nearest_station.longitude)
 
     return {
         "station": nearest_station,
-        "distance_km": round(min_distance, 2)
+        "distance_km": round(distance, 2)
     }
 
 # Serve the static frontend files

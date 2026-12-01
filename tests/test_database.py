@@ -144,7 +144,6 @@ def test_metadata_sets_updated_at(db_session):
     assert db_session.query(SystemMetadata).one().updated_at is not None
 
 
-@pytest.mark.xfail(strict=True, reason='database.py ignores settings.DATABASE_URL')
 def test_database_url_comes_from_environment():
     """``DATABASE_URL`` selects the database."""
     result = subprocess.run(
@@ -153,3 +152,34 @@ def test_database_url_comes_from_environment():
         env=os.environ | {'DATABASE_URL': 'sqlite:///./other.db'},
     )
     assert result.stdout.strip() == 'sqlite:///./other.db'
+
+
+@pytest.mark.parametrize('url, expected', [
+    ('sqlite:///./other.db', {'check_same_thread': False}),
+    ('postgresql://user:secret@host/name', {}),
+])
+def test_same_thread_option_is_only_for_sqlite(url, expected):
+    """Other databases would reject SQLite's connection option."""
+    with patch('database.create_engine') as create_engine:
+        get_engine(url)
+    assert create_engine.call_args.kwargs['connect_args'] == expected
+    passed_url = create_engine.call_args.args[0]
+    assert passed_url.render_as_string(hide_password=False) == url
+
+
+def test_app_uses_configured_database(tmp_path):
+    """Data is saved to the configured database and nowhere else."""
+    (tmp_path / 'static').mkdir()
+    code = (
+        "from unittest.mock import patch; "
+        "from fastapi.testclient import TestClient; import main; "
+        "patch('main.run_scrape_task.delay').start(); "
+        "TestClient(main.app).__enter__().__exit__(None, None, None)"
+    )
+    subprocess.run(
+        [sys.executable, '-c', code], cwd=tmp_path, check=True, timeout=45,
+        env=os.environ | {
+            'PYTHONPATH': str(PROJECT_ROOT), 'DATABASE_URL': 'sqlite:///./chosen.db',
+        },
+    )
+    assert {path.name for path in tmp_path.glob('*.db')} == {'chosen.db'}

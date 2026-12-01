@@ -1,14 +1,17 @@
 """Database models, session setup and maintenance queries.
 
 Defines the SQLAlchemy tables and the shared engine and session factory. Data is
-stored in a SQLite file, ``rapidpass.db``, in the current working directory.
+stored in the database named by ``settings.DATABASE_URL``: by default a SQLite file,
+``rapidpass.db``, in the current working directory.
 """
 
 import datetime
 from sqlalchemy import create_engine, Column, Integer, String, Float, Date, Time, DateTime
+from sqlalchemy.engine import make_url
 from sqlalchemy.orm import sessionmaker, declarative_base
+from config import settings
 
-SQLALCHEMY_DATABASE_URL = "sqlite:///./rapidpass.db"
+SQLALCHEMY_DATABASE_URL = settings.DATABASE_URL
 
 def get_engine(url=None):
     """Create a SQLAlchemy engine.
@@ -17,12 +20,15 @@ def get_engine(url=None):
         url: Connection string. Defaults to ``SQLALCHEMY_DATABASE_URL``.
 
     Returns:
-        An engine with SQLite's same-thread check disabled, because FastAPI may use a
-        session from a different thread than the one that created it.
+        An engine. For SQLite the same-thread check is disabled, because FastAPI may
+        use a session from a different thread than the one that created it. Other
+        databases need their driver installed.
     """
-    return create_engine(
-        url or SQLALCHEMY_DATABASE_URL, connect_args={"check_same_thread": False}
-    )
+    url = make_url(url or SQLALCHEMY_DATABASE_URL)
+    connect_args = {}
+    if url.get_backend_name() == "sqlite":
+        connect_args["check_same_thread"] = False
+    return create_engine(url, connect_args=connect_args)
 
 engine = get_engine()
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)

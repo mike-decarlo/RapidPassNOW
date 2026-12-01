@@ -32,6 +32,7 @@ def run_without_redis(tmp_path):
                 capture_output=True, text=True, timeout=45,
                 env=os.environ | {
                     'PYTHONPATH': str(PROJECT_ROOT),
+                    'DATABASE_URL': 'sqlite:///./rapidpass.db',
                     'REDIS_URL': f'redis://127.0.0.1:{port}/0',
                 },
             )
