@@ -1,14 +1,23 @@
 # RapidPassNOW
 
-RapidPassNOW is a web application designed to help commuters find the nearest RapidPass Virginia station instantly. It scrapes station locations, stores them in a local database, and uses the user's geolocation to calculate the nearest upcoming station using the Haversine formula.
+RapidPassNOW is a comprehensive web application designed to empower commuters by providing instant, real-time information about RapidPass Virginia stations. By combining automated data scraping, intelligent geospatial calculations, and a modern web interface, RapidPassNOW bridges the gap between static transit schedules and the dynamic reality of commuting.
+
+## Mission & Goals
+
+The primary goal of RapidPassNOW is to simplify the commuting experience through:
+
+- **Data Accuracy**: Ensuring commuters always have the most up-to-date station information through automated, reliable scraping routines.
+- **Instant Accessibility**: Providing a low-latency, high-performance interface that works seamlessly on both desktop and mobile devices.
+- **Geospatial Intelligence**: Leveraging advanced calculations to turn raw coordinates into actionable distance information, helping users make informed decisions about their next stop.
+- **Reliability & Automation**: Building a robust backend architecture that handles data synchronization and background tasks automatically, minimizing manual intervention.
 
 ## Features
 
-- **Automated Scraping**: Pulls real-time station data, including locations, times, and Google Maps links.
-- **Smart Distance Calculation**: Uses the Haversine formula to provide accurate real-world distances.
-- **Geolocation Integration**: Automatically detects user location via the browser for a seamless experience.
-- **FastAPI Backend**: A high-performance API providing data to the frontend.
-- **Responsive Frontend**: A clean, mobile-friendly interface for commuters on the go.
+- **Automated Scraping**: A dedicated background worker (Celery) pulls real-time station data, including locations, times, and Google Maps links.
+- **Smart Distance Calculation**: Uses the Haversine formula to provide accurate real-world distances between users and stations.
+- **Geolocation Integration**: Automatically detects user location via the browser for a seamless, "hands-free" experience.
+- **FastAPI Backend**: A high-performance, type-safe API providing rapid data delivery to the frontend.
+- **Responsive Frontend**: A clean, mobile-friendly interface designed specifically for commuters on the go.
 
 ## Installation
 

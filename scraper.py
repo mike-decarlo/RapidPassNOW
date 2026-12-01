@@ -1,39 +1,73 @@
+"""Scraper for the RapidPass Virginia locations page.
+
+Downloads the public locations table, extracts coordinates from each row's Google
+Maps link and saves new stations to the database. Normally called by the Celery
+task in ``tasks.py``, but ``python scraper.py`` runs a scrape directly, without
+Redis or Celery.
+"""
+
 import requests
 from bs4 import BeautifulSoup
 import re
 import datetime
 from dateutil import parser
-from database import Station, get_db, purge_expired_stations
+from database import Station, get_db, purge_expired_stations, SystemMetadata
 from sqlalchemy.orm import Session
 
 URL = "https://rapidpassvirginia.com/VaPublic/Locations"
 
-def parse_google_maps_url(url):
-    """
-    Extracts latitude and longitude from a Google Maps URL.
+_COORDINATES_RE = re.compile(
+    r'(?:@|[?&](?:q|query)=|place/)'
+    r'(-?\d+(?:\.\d+)?)(?:,|%2C)\s*(-?\d+(?:\.\d+)?)',
+    re.IGNORECASE,
+)
+
+def parse_google_maps_url(url: str) -> tuple[float | None, float | None]:
+    """Extract latitude and longitude from a Google Maps URL.
+
     Supports patterns like:
-    - @38.8633,-77.4631
-    - query=38.8633,-77.4631
-    - place/38.8633,-77.4631
+
+    - ``?q=38.8633,-77.4631`` (what the RapidPass site uses)
+    - ``@38.8633,-77.4631``
+    - ``query=38.8633,-77.4631``
+    - ``place/38.8633,-77.4631``
+
+    Args:
+        url: The Google Maps URL.
+
+    Returns:
+        A ``(latitude, longitude)`` tuple, or ``(None, None)`` if the URL has no
+        valid coordinates.
     """
-    # Pattern for @lat,lon
-    match = re.search(r'@(-?\d+\.\d+),(-?\d+\.\d+)', url)
-    if match:
-        return float(match.group(1)), float(match.group(2))
-    
-    # Pattern for query=lat,lon
-    match = re.search(r'query=(-?\d+\.\d+),(-?\d+\.\d+)', url)
-    if match:
-        return float(match.group(1)), float(match.group(2))
+    match = _COORDINATES_RE.search(url)
+    if not match:
+        return None, None
 
-    # Pattern for place/lat,lon
-    match = re.search(r'place/(-?\d+\.\d+),(-?\d+\.\d+)', url)
-    if match:
-        return float(match.group(1)), float(match.group(2))
-
-    return None, None
+    lat, lon = float(match.group(1)), float(match.group(2))
+    if not (-90 <= lat <= 90 and -180 <= lon <= 180):
+        return None, None
+    return lat, lon
 
 def scrape_locations(db: Session):
+    """Scrape the locations page and save its stations.
+
+    Steps:
+        1. Download the page and find its first table.
+        2. For each data row, parse the date and coordinates. Rows with too few
+           columns, no map link or an unreadable date are skipped.
+        3. Add the station unless one with the same date, start time and description
+           exists. An existing row without coordinates has them filled in.
+        4. Record the time as ``last_successful_scrape``, even if every row was
+           skipped, and commit.
+        5. Delete stations whose date has passed.
+
+    Args:
+        db: Session to use. The caller is responsible for rollback and closing.
+
+    Raises:
+        Exception: If the response status is not 200 or the page has no table.
+        requests.RequestException: If the request itself fails.
+    """
     response = requests.get(URL)
     if response.status_code != 200:
         raise Exception(f"Failed to fetch URL: {response.status_code}")
@@ -102,7 +136,20 @@ def scrape_locations(db: Session):
                 longitude=lon
             )
             db.add(new_station)
+        elif exists.latitude is None or exists.longitude is None:
+            # Backfill rows stored before their coordinates could be parsed
+            exists.latitude, exists.longitude = lat, lon
     
+    # Update metadata
+    last_scrape_time = datetime.datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S')
+    metadata = db.query(SystemMetadata).filter(SystemMetadata.key == 'last_successful_scrape').first()
+    if metadata:
+        metadata.value = last_scrape_time
+        metadata.updated_at = datetime.datetime.utcnow()
+    else:
+        new_metadata = SystemMetadata(key='last_successful_scrape', value=last_scrape_time)
+        db.add(new_metadata)
+
     db.commit()
     # After scraping, purge expired stations
     purge_expired_stations(db)

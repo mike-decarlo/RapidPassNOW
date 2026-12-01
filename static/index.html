@@ -1,4 +1,9 @@
 <!DOCTYPE html>
+<!--
+    RapidPassNOW frontend: a single page with inline styles and script, served by
+    FastAPI (main.py) at "/". Uses the browser's geolocation to call GET /nearest,
+    and the admin button to call POST /sync.
+-->
 <html lang="en">
 <head>
     <meta charset="UTF-8">
@@ -84,6 +89,7 @@
     <div id="result">
         <div class="station-info"><span class="label">Station:</span> <span id="st-city"></span>, <span id="st-desc"></span></div>
         <div class="station-info"><span class="label">County:</span> <span id="st-county"></span></div>
+        <div class="station-info"><span class="label">Date:</span> <span id="st-date"></span></div>
         <div class="station-info"><span class="label">Time:</span> <span id="st-time"></span></div>
         <div class="station-info"><span class="label">Distance:</span> <span id="st-dist"></span> km</div>
         <a id="drive-btn" href="#" target="_blank" class="drive-btn" style="display: none;">Drive There</a>
@@ -103,10 +109,15 @@
     const stCity = document.getElementById('st-city');
     const stDesc = document.getElementById('st-desc');
     const stCounty = document.getElementById('st-county');
+    const stDate = document.getElementById('st-date');
     const stTime = document.getElementById('st-time');
     const stDist = document.getElementById('st-dist');
     const driveBtn = document.getElementById('drive-btn');
 
+    /**
+     * Find button: ask the browser for the user's position, then look up the
+     * nearest station. Shows a message if the position is unavailable.
+     */
     findBtn.addEventListener('click', () => {
         errorMsg.textContent = '';
         resultDiv.style.display = 'none';
@@ -146,6 +157,12 @@
         );
     });
 
+    /**
+     * Fetch the nearest station from the API and display it, or show the error.
+     * Re-enables the find button either way.
+     * @param {number} lat - Latitude in decimal degrees.
+     * @param {number} lon - Longitude in decimal degrees.
+     */
     async function fetchNearest(lat, lon) {
         try {
             const response = await fetch(`/nearest?lat=${lat}&lon=${lon}`);
@@ -163,11 +180,36 @@
         }
     }
 
+    /**
+     * Format a station date, such as "Today (Tue, Dec 1, 2026)". Today and tomorrow
+     * are judged by the date in Virginia, not the visitor's timezone.
+     * @param {string} isoDate - Date as YYYY-MM-DD.
+     * @param {Date} [now] - The current time.
+     * @returns {string}
+     */
+    function formatDate(isoDate, now = new Date()) {
+        const virginiaDate = new Intl.DateTimeFormat('en-CA', {
+            timeZone: 'America/New_York', year: 'numeric', month: '2-digit', day: '2-digit'
+        }).format(now);
+        const days = (Date.parse(isoDate) - Date.parse(virginiaDate)) / 86400000;
+        const text = new Date(isoDate).toLocaleDateString('en-US', {
+            timeZone: 'UTC', weekday: 'short', month: 'short', day: 'numeric', year: 'numeric'
+        });
+        if (days === 0) return `Today (${text})`;
+        if (days === 1) return `Tomorrow (${text})`;
+        return text;
+    }
+
+    /**
+     * Fill in and reveal the result panel.
+     * @param {{station: Object, distance_km: number}} data - The /nearest response.
+     */
     function displayResult(data) {
         const station = data.station;
         stCity.textContent = station.city;
         stDesc.textContent = station.description;
         stCounty.textContent = station.county;
+        stDate.textContent = formatDate(station.date);
         stTime.textContent = `${station.start_time} - ${station.end_time}`;
         stDist.textContent = data.distance_km;
         
@@ -177,6 +219,10 @@
         resultDiv.style.display = 'block';
     }
 
+    /**
+     * Sync button: queue a background scrape. A success message means the task was
+     * queued, not that the scrape has finished.
+     */
     syncBtn.addEventListener('click', async () => {
         syncBtn.disabled = true;
         syncBtn.textContent = 'Syncing...';

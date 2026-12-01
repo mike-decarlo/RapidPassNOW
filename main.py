@@ -1,3 +1,15 @@
+"""FastAPI application: the HTTP API and the static frontend.
+
+Endpoints:
+    - ``POST /sync`` queues a background scrape
+    - ``GET /nearest`` finds the station closest to a pair of coordinates
+    - ``/`` serves the frontend from ``static/``
+
+Scraping happens in the Celery worker, so syncing needs Redis and a worker
+running. Run ``python main.py`` for the API alone on port 9000, or
+``python manager.py`` to start the API, worker and beat together.
+"""
+
 import datetime
 import contextlib
 from typing import Optional
@@ -6,14 +18,58 @@ from fastapi.staticfiles import StaticFiles
 from sqlalchemy.orm import Session
 from pydantic import BaseModel, ConfigDict
 
-from database import get_db, init_db, Station, purge_expired_stations
+from database import get_db, init_db, Station, SessionLocal, SystemMetadata
 from scraper import scrape_locations
-from utils import haversine
+from utils import has_closed, haversine, virginia_now, visit_priority
+from tasks import run_scrape_task
 
 @contextlib.asynccontextmanager
 async def lifespan(app: FastAPI):
+    """Prepare the app at startup.
+
+    Creates missing tables, then queues a catch-up scrape if the last successful one
+    is missing, unreadable or more than 24 hours old. Errors in that check, such as
+    Redis being down, are printed rather than raised, so the API can still serve the
+    data it has. If Redis is down, startup is delayed by about four seconds. Nothing
+    happens at shutdown.
+
+    Args:
+        app: The FastAPI application.
+    """
     # Startup: Initialize DB
     init_db()
+    
+    # Startup: Check if a catch-up scrape is needed (Resiliency Guard)
+    db = SessionLocal()
+    try:
+        last_scrape_key = "last_successful_scrape"
+        metadata = db.query(SystemMetadata).filter(SystemMetadata.key == last_scrape_key).first()
+        
+        needs_scrape = False
+        if not metadata or not metadata.value:
+            needs_scrape = True
+        else:
+            try:
+                last_scrape_time = datetime.datetime.fromisoformat(metadata.value)
+                # Ensure last_scrape_time is timezone-aware for comparison
+                if last_scrape_time.tzinfo is None:
+                    last_scrape_time = last_scrape_time.replace(tzinfo=datetime.timezone.utc)
+                
+                now = datetime.datetime.now(datetime.timezone.utc)
+                if (now - last_scrape_time).total_seconds() > 86400:  # 24 hours
+                    needs_scrape = True
+            except ValueError:
+                needs_scrape = True
+
+        if needs_scrape:
+            print("Stale data detected or no record found. Triggering catch-up scrape...")
+            run_scrape_task.delay()
+            
+    except Exception as e:
+        print(f"Error during lifespan startup check: {e}")
+    finally:
+        db.close()
+        
     yield
     # Shutdown: (any cleanup if needed)
 
@@ -22,6 +78,11 @@ app = FastAPI(title="RapidPassNOW API", lifespan=lifespan)
 # Pydantic models for API
 
 class StationResponse(BaseModel):
+    """A station as returned by the API.
+
+    Built directly from a ``database.Station`` via ``from_attributes``.
+    """
+
     id: int
     date: datetime.date
     start_time: str
@@ -36,37 +97,65 @@ class StationResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 class NearestResponse(BaseModel):
+    """The nearest station and its distance in kilometers."""
+
     station: StationResponse
     distance_km: float
 
 @app.post("/sync")
-def sync_data(db: Session = Depends(get_db)):
+def sync_data():
+    """Queue a background scrape.
+
+    Returns as soon as the task is queued, before the scrape has run. Responds with
+    500 if it can't be queued. If Redis is down, that takes about four seconds.
+    """
     try:
-        scrape_locations(db)
-        return {"message": "Sync successful"}
+        # Trigger the Celery task instead of running it synchronously
+        run_scrape_task.delay()
+        return {"message": "Sync task queued"}
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
 @app.get("/nearest", response_model=NearestResponse)
 def get_nearest(lat: float, lon: float, db: Session = Depends(get_db)):
-    today = datetime.date.today()
+    """Find the soonest station, choosing the closest if several are equally soon.
+
+    Considers stations dated today or later, in Virginia time, that have coordinates
+    and haven't already closed. Stations open now come first, then those opening later
+    today, then future dates, soonest first. A farther station can therefore be
+    returned over a closer one that isn't open yet. Responds with 404 if there are none.
+    """
+    now = virginia_now()
     
-    # Get all stations that are valid (date >= today) and have coordinates
+    # Get all stations that are valid (date >= today in Virginia) and have coordinates
     stations = db.query(Station).filter(
-        Station.date >= today,
+        Station.date >= now.date(),
         Station.latitude.isnot(None),
         Station.longitude.isnot(None)
     ).all()
+    stations = [
+        station for station in stations
+        if not has_closed(station.date, station.start_time, station.end_time, now)
+    ]
 
     if not stations:
         raise HTTPException(status_code=404, detail="No valid stations found.")
 
     nearest_station = None
     min_distance = float('inf')
+    best_rank = None
 
     for station in stations:
         dist = haversine(lat, lon, station.latitude, station.longitude)
-        if dist < min_distance:
+        if not dist < float('inf'):  # NaN input
+            continue
+        # Soonest first; distance only decides between equally soon visits
+        rank = (
+            visit_priority(station.date, station.start_time, station.end_time, now),
+            dist,
+        )
+        if best_rank is None or rank < best_rank:
+            best_rank = rank
             min_distance = dist
             nearest_station = station
 
