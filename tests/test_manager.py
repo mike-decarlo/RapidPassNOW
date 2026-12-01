@@ -5,7 +5,8 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from watchdog.events import (
-    DirModifiedEvent, FileCreatedEvent, FileModifiedEvent, FileOpenedEvent,
+    DirModifiedEvent, FileClosedNoWriteEvent, FileCreatedEvent, FileDeletedEvent,
+    FileModifiedEvent, FileMovedEvent, FileOpenedEvent,
 )
 
 import manager
@@ -20,19 +21,26 @@ def popen():
 
 
 @pytest.fixture
-def handler():
-    """A handler whose restart is mocked, for testing event filtering."""
-    handler = manager.RestartHandler([])
-    handler.restart_processes = MagicMock()
-    return handler
+def handler(popen):
+    """A handler whose processes are mocks."""
+    return manager.RestartHandler()
 
 
-@pytest.mark.parametrize('path', ['main.py', 'index.html', 'app.css', 'app.js'])
-@pytest.mark.parametrize('event', [FileModifiedEvent, FileCreatedEvent])
-def test_source_changes_restart(handler, event, path):
-    """Creating or modifying a source file restarts the processes."""
+@pytest.mark.parametrize('path', ['main.py', 'static/index.html', 'app.css', 'app.js'])
+@pytest.mark.parametrize('event', [FileModifiedEvent, FileCreatedEvent, FileDeletedEvent])
+def test_source_changes_are_noticed(handler, event, path):
+    """Creating, modifying or deleting a source file requests a restart."""
     handler.on_any_event(event(path))
-    handler.restart_processes.assert_called_once_with()
+    assert handler.changed.is_set()
+
+
+@pytest.mark.parametrize('event', [
+    FileMovedEvent('main.py.tmp', 'main.py'), FileMovedEvent('main.py', 'old.txt'),
+])
+def test_renames_are_noticed(handler, event):
+    """Renaming to or from a source file requests a restart."""
+    handler.on_any_event(event)
+    assert handler.changed.is_set()
 
 
 @pytest.mark.parametrize('event', [
@@ -40,16 +48,35 @@ def test_source_changes_restart(handler, event, path):
     FileModifiedEvent('celerybeat-schedule'),
     FileModifiedEvent('main.pyc'),
     DirModifiedEvent('package.py'),
+    FileOpenedEvent('main.py'),
+    FileClosedNoWriteEvent('main.py'),
 ])
-def test_other_changes_are_ignored(handler, event):
-    """Data files, bytecode and directories don't cause a restart."""
+def test_other_events_are_ignored(handler, event):
+    """Data files, bytecode, directories and reading a file don't cause a restart."""
     handler.on_any_event(event)
-    handler.restart_processes.assert_not_called()
+    assert not handler.changed.is_set()
 
 
-def test_start_launches_api_worker_and_beat(popen):
+def test_several_changes_cause_one_restart(handler, popen):
+    """A burst of events restarts once, and not again until the next change."""
+    for _ in range(3):
+        handler.on_any_event(FileModifiedEvent('main.py'))
+    handler.restart_if_changed()
+    handler.restart_if_changed()
+    assert popen.call_count == 3
+
+
+def test_change_during_restart_is_not_lost(handler):
+    """A file saved while restarting causes another restart."""
+    handler.changed.set()
+    event = FileModifiedEvent('main.py')
+    with patch.object(handler, 'start_processes', side_effect=lambda: handler.on_any_event(event)):
+        handler.restart_if_changed()
+    assert handler.changed.is_set()
+
+
+def test_start_launches_api_worker_and_beat(handler, popen):
     """Starting launches the three processes with this Python interpreter."""
-    handler = manager.RestartHandler([])
     handler.start_processes()
 
     commands = [call.args[0] for call in popen.call_args_list]
@@ -62,9 +89,8 @@ def test_start_launches_api_worker_and_beat(popen):
     assert len(handler.processes) == 3
 
 
-def test_restart_replaces_processes(popen):
+def test_restart_replaces_processes(handler):
     """Restarting stops the old processes and starts new ones."""
-    handler = manager.RestartHandler([])
     handler.start_processes()
     old = handler.processes
 
@@ -78,58 +104,76 @@ def test_restart_replaces_processes(popen):
     assert not set(map(id, old)) & set(map(id, handler.processes))
 
 
-def test_restart_kills_unresponsive_process(popen):
-    """A process that doesn't exit in time is killed."""
-    stuck = MagicMock()
-    stuck.wait.side_effect = subprocess.TimeoutExpired('cmd', 5)
-    manager.RestartHandler([stuck]).restart_processes()
+def test_stop_kills_unresponsive_process(handler):
+    """A process that doesn't exit in time is killed; the others aren't."""
+    stuck, normal = MagicMock(), MagicMock()
+    stuck.wait.side_effect = [subprocess.TimeoutExpired('cmd', 5), 0]
+    handler.processes = [stuck, normal]
+    handler.stop_processes()
     stuck.kill.assert_called_once_with()
+    normal.kill.assert_not_called()
+    assert handler.processes == []
 
 
 @pytest.fixture
 def run_main(popen):
-    """Run ``main`` until Ctrl+C; return the observer and started processes."""
-    started = []
+    """Return a function that runs ``main``; it returns the observer and processes."""
+    def run(sleep_effects, save_file=False):
+        """Run until a sleep effect raises, optionally reporting one saved file."""
+        started = []
 
-    def start(*args, **kwargs):
-        """Create a mock process and remember it."""
-        started.append(MagicMock())
-        return started[-1]
+        def start(*args, **kwargs):
+            """Create a mock process and remember it."""
+            started.append(MagicMock())
+            return started[-1]
 
-    popen.side_effect = start
-    with patch('manager.Observer') as observer_class, \
-            patch('manager.time.sleep', side_effect=[None, KeyboardInterrupt]):
-        manager.main()
-    return observer_class.return_value, started
+        popen.side_effect = start
+        with patch('manager.Observer') as observer_class, \
+                patch('manager.time.sleep', side_effect=sleep_effects):
+            observer = observer_class.return_value
+            if save_file:
+                observer.start.side_effect = lambda: observer.schedule.call_args.args[0] \
+                    .on_any_event(FileModifiedEvent('static/index.html'))
+            manager.main()
+        return observer, started
+    return run
 
 
-def test_main_watches_project_and_stops_cleanly(run_main):
-    """The watcher covers the project folder and is shut down on Ctrl+C."""
-    observer, started = run_main
+def test_ctrl_c_stops_everything(run_main):
+    """Ctrl+C stops the watcher and every process."""
+    observer, started = run_main([None, KeyboardInterrupt])
     assert len(started) == 3
-    assert observer.schedule.call_args.kwargs['path'] == '.'
+    for process in started:
+        process.terminate.assert_called_once_with()
     observer.start.assert_called_once_with()
     observer.stop.assert_called_once_with()
     observer.join.assert_called_once_with()
 
 
-@pytest.mark.xfail(strict=True, reason='main() terminates its own list, which stays empty')
-def test_ctrl_c_terminates_processes(run_main):
-    """Ctrl+C terminates every started process."""
-    _, started = run_main
+def test_ctrl_c_after_restart_stops_new_processes(run_main):
+    """After a change, the old and the new processes have all been stopped."""
+    # The loop sleeps, then the restart does, then the loop again
+    _, started = run_main([None, None, KeyboardInterrupt], save_file=True)
+    assert len(started) == 6
     for process in started:
         process.terminate.assert_called_once_with()
 
 
-@pytest.mark.xfail(strict=True, reason='watcher is not recursive, so static/ is missed')
-def test_main_watches_subfolders(run_main):
-    """Changes inside ``static/`` are noticed."""
-    observer, _ = run_main
-    assert observer.schedule.call_args.kwargs['recursive'] is True
+def test_processes_are_stopped_if_starting_fails(popen):
+    """If one process can't start, the ones already running are stopped."""
+    first = MagicMock()
+    popen.side_effect = [first, OSError('cannot start')]
+    with patch('manager.Observer') as observer_class, pytest.raises(OSError):
+        manager.main()
+    first.terminate.assert_called_once_with()
+    observer_class.return_value.stop.assert_called_once_with()
 
 
-@pytest.mark.xfail(strict=True, reason='any event restarts, including opens reported on Linux')
-def test_opening_a_file_does_not_restart(handler):
-    """Merely reading a source file doesn't cause a restart."""
-    handler.on_any_event(FileOpenedEvent('main.py'))
-    handler.restart_processes.assert_not_called()
+def test_watched_folders(run_main):
+    """The project folder is watched without subfolders; ``static/`` with them."""
+    observer, _ = run_main([KeyboardInterrupt])
+    watched = {
+        call.kwargs['path']: call.kwargs['recursive']
+        for call in observer.schedule.call_args_list
+    }
+    assert watched == {'.': False, 'static': True}
