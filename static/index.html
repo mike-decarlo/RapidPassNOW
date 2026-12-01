@@ -1,8 +1,7 @@
 <!DOCTYPE html>
 <!--
     RapidPassNOW frontend: a single page with inline styles and script, served by
-    FastAPI (main.py) at "/". Uses the browser's geolocation to call GET /nearest,
-    and the admin button to call POST /sync.
+    FastAPI (main.py) at "/". Uses the browser's geolocation to call GET /nearest.
 -->
 <html lang="en">
 <head>
@@ -68,18 +67,6 @@
         }
         .drive-btn:hover { background-color: #19692c; }
         .error { color: #dc3545; margin-top: 1rem; font-size: 0.9rem; }
-        .sync-section {
-            margin-top: 2rem;
-            font-size: 0.8rem;
-        }
-        #sync-msg { margin-top: 0.5rem; }
-        .sync-btn {
-            background-color: #6c757d;
-            padding: 8px 16px;
-            min-height: 44px; /* comfortable to tap */
-            font-size: 0.8rem;
-            width: auto;
-        }
     </style>
 </head>
 <body>
@@ -101,16 +88,10 @@
         <a id="drive-btn" href="#" target="_blank" class="drive-btn" style="display: none;">Drive There</a>
     </div>
 
-    <div class="sync-section">
-        <button id="sync-btn" class="sync-btn">Sync Data (Admin)</button>
-        <div id="sync-msg" role="status"></div>
-    </div>
 </div>
 
 <script>
     const findBtn = document.getElementById('find-btn');
-    const syncBtn = document.getElementById('sync-btn');
-    const syncMsg = document.getElementById('sync-msg');
     const resultDiv = document.getElementById('result');
     const errorMsg = document.getElementById('error-msg');
     
@@ -227,45 +208,6 @@
         resultDiv.style.display = 'block';
     }
 
-    /**
-     * Ask the server to queue a scrape.
-     * @returns {Promise<string>} Resolves once queued, which is before the scrape has
-     *     run. Rejects with a message to show if it couldn't be queued.
-     */
-    async function requestSync() {
-        let response;
-        try {
-            response = await fetch('/sync', { method: 'POST' });
-        } catch {
-            throw new Error('Sync failed: could not reach the server.');
-        }
-        if (!response.ok) {
-            // The error may come from a proxy, in which case it isn't JSON
-            const errData = await response.json().catch(() => null);
-            throw new Error('Sync failed: ' + (errData?.detail || 'please try again later.'));
-        }
-        return 'Sync requested. Updated stations will appear once it finishes.';
-    }
-
-    /**
-     * Sync button: request a sync and show the outcome below the button.
-     */
-    syncBtn.addEventListener('click', async () => {
-        syncBtn.disabled = true;
-        syncBtn.textContent = 'Requesting...';
-        syncMsg.textContent = '';
-        syncMsg.className = '';
-
-        try {
-            syncMsg.textContent = await requestSync();
-        } catch (err) {
-            syncMsg.textContent = err.message;
-            syncMsg.className = 'error';
-        } finally {
-            syncBtn.disabled = false;
-            syncBtn.textContent = 'Sync Data (Admin)';
-        }
-    });
 </script>
 
 </body>

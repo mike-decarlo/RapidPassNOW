@@ -81,7 +81,7 @@ def test_startup_initializes_database(db_session):
 
 
 def test_running_main_starts_server_on_port_9000():
-    """``python main.py`` serves the app on port 9000."""
+    """``python main.py`` serves the app on port 9000, to this computer only."""
     with patch('uvicorn.run') as run:
         runpy.run_path(str(PROJECT_ROOT / 'main.py'), run_name='__main__')
-    assert run.call_args.kwargs == {'host': '0.0.0.0', 'port': 9000}
+    assert run.call_args.kwargs == {'host': '127.0.0.1', 'port': 9000}

@@ -10,6 +10,14 @@ from tests.helpers import MAP_URL, days_from_now, make_page, make_row, make_stat
 
 
 @pytest.fixture
+def admin(client):
+    """The test client, sending the configured admin token."""
+    client.headers['X-Admin-Token'] = 'secret'
+    with patch('main.settings.ADMIN_TOKEN', 'secret'):
+        yield client
+
+
+@pytest.fixture
 def run_tasks_immediately(client):
     """Run queued scrapes on the spot, replacing the client fixture's mock."""
     with patch('tasks.run_scrape_task.delay', side_effect=run_scrape_task.apply):
@@ -17,24 +25,24 @@ def run_tasks_immediately(client):
 
 
 @patch('tasks.run_scrape_task.delay')
-def test_sync_data_queues_task(mock_delay, client):
+def test_sync_data_queues_task(mock_delay, admin):
     """``/sync`` queues the scrape task once and reports success."""
     # The new implementation calls run_scrape_task.delay()
     mock_delay.return_value = None
     
-    response = client.post('/sync')
+    response = admin.post('/sync')
     
     assert response.status_code == 200
     assert response.json() == {'message': 'Sync task queued'}
     mock_delay.assert_called_once()
 
 @patch('tasks.run_scrape_task.delay')
-def test_sync_data_error(mock_delay, client, capsys):
+def test_sync_data_error(mock_delay, admin, capsys):
     """``/sync`` returns 503 when queueing fails; only the server log shows the cause."""
     # If the delay() call itself fails (e.g. Redis is down)
     mock_delay.side_effect = Exception('Redis connection error')
     
-    response = client.post('/sync')
+    response = admin.post('/sync')
     
     assert response.status_code == 503
     assert 'unavailable' in response.json()['detail']
@@ -134,10 +142,10 @@ def test_sync_requires_post(client):
 
 
 @patch('scraper.requests.get', return_value=make_page(make_row()))
-def test_sync_then_nearest_workflow(mock_get, client, run_tasks_immediately):
+def test_sync_then_nearest_workflow(mock_get, admin, client, run_tasks_immediately):
     """Syncing scrapes the site, after which the station can be found."""
 
-    assert client.post('/sync').status_code == 200
+    assert admin.post('/sync').status_code == 200
 
     response = client.get('/nearest?lat=38.875992&lon=-77.386089')
     assert response.json()['station']['description'] == 'Test Station'
@@ -145,14 +153,14 @@ def test_sync_then_nearest_workflow(mock_get, client, run_tasks_immediately):
 
 @patch('scraper.requests.get')
 def test_failed_sync_keeps_last_good_data(
-    mock_get, client, db_session, run_tasks_immediately
+    mock_get, admin, client, db_session, run_tasks_immediately
 ):
     """If a scrape fails, existing stations are still served."""
     mock_get.return_value.status_code = 503
     db_session.add(make_station())
     db_session.commit()
 
-    client.post('/sync')
+    admin.post('/sync')
 
     mock_get.assert_called()
     assert client.get('/nearest?lat=38.8&lon=-77.3').status_code == 200

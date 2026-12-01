@@ -1,8 +1,9 @@
 """FastAPI application: the HTTP API and the static frontend.
 
 Endpoints:
-    - ``POST /sync`` queues a background scrape
+    - ``POST /sync`` queues a background scrape, given the admin token
     - ``GET /nearest`` finds the station closest to a pair of coordinates
+    - ``GET /shortcut`` does the same for the iPhone Shortcut
     - ``/`` serves the frontend from ``static/``
 
 Scraping happens in the Celery worker, so syncing needs Redis and a worker
@@ -12,14 +13,17 @@ running. Run ``python main.py`` for the API alone on port 9000, or
 
 import datetime
 import contextlib
+import hmac
 from typing import Annotated, Optional
-from fastapi import FastAPI, Depends, HTTPException, Query
+from fastapi import FastAPI, Depends, Header, HTTPException, Query
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy.orm import Session
 from pydantic import BaseModel, ConfigDict
 
+from config import settings
 from database import get_db, init_db, Station, SessionLocal, SystemMetadata
 from scraper import scrape_locations
+from shortcut import build_message
 from utils import has_closed, haversine, virginia_now, visit_priority
 from tasks import run_scrape_task
 
@@ -106,9 +110,34 @@ class NearestResponse(BaseModel):
     station: StationResponse
     distance_km: float
 
-@app.post("/sync")
+class ShortcutResponse(BaseModel):
+    """What the iPhone Shortcut shows and does.
+
+    ``coordinates`` is "latitude,longitude", and is left out if no station was found.
+    """
+
+    found: bool
+    message: str
+    coordinates: Optional[str] = None
+
+def require_admin(x_admin_token: Annotated[str, Header()] = "") -> None:
+    """Refuse a request, with 403, unless it carries the admin token.
+
+    Everything is refused while no token is configured. The comparison takes the same
+    time however much of the token is right.
+
+    Args:
+        x_admin_token: The ``X-Admin-Token`` header.
+    """
+    expected = settings.ADMIN_TOKEN
+    if not expected:
+        raise HTTPException(status_code=403, detail="Syncing on request is turned off.")
+    if not hmac.compare_digest(x_admin_token.encode(), expected.encode()):
+        raise HTTPException(status_code=403, detail="Wrong or missing admin token.")
+
+@app.post("/sync", dependencies=[Depends(require_admin)])
 def sync_data():
-    """Queue a background scrape.
+    """Queue a background scrape. Needs the admin token in ``X-Admin-Token``.
 
     Returns as soon as the task is queued, before the scrape has run. Responds with
     503 if it can't be queued. If Redis is down, that takes about four seconds. The
@@ -124,18 +153,25 @@ def sync_data():
             status_code=503, detail="syncing is unavailable right now. Please try again later."
         )
 
-@app.get("/nearest", response_model=NearestResponse)
-def get_nearest(lat: Latitude, lon: Longitude, db: Session = Depends(get_db)):
+def find_station(
+    db: Session, lat: float, lon: float, now: datetime.datetime
+) -> tuple[Station, float] | None:
     """Find the soonest station, choosing the closest if several are equally soon.
 
     Considers stations dated today or later, in Virginia time, that have coordinates
     and haven't already closed. Stations open now come first, then those opening later
     today, then future dates, soonest first. A farther station can therefore be
-    returned over a closer one that isn't open yet. Responds with 404 if there are none,
-    and 422 if the coordinates are missing or impossible.
+    returned over a closer one that isn't open yet.
+
+    Args:
+        db: Database session.
+        lat: Latitude to search from, in decimal degrees.
+        lon: Longitude to search from, in decimal degrees.
+        now: The current time in Virginia.
+
+    Returns:
+        The station and its distance in kilometers, or None if there are none.
     """
-    now = virginia_now()
-    
     # Get all stations that are valid (date >= today in Virginia) and have coordinates
     stations = db.query(Station).filter(
         Station.date >= now.date(),
@@ -146,23 +182,50 @@ def get_nearest(lat: Latitude, lon: Longitude, db: Session = Depends(get_db)):
         station for station in stations
         if not has_closed(station.date, station.start_time, station.end_time, now)
     ]
-
     if not stations:
-        raise HTTPException(status_code=404, detail="No valid stations found.")
+        return None
 
-    def rank(station):
+    def rank(station: Station) -> tuple:
         """Sort key: soonest first, then closest."""
         return (
             visit_priority(station.date, station.start_time, station.end_time, now),
             haversine(lat, lon, station.latitude, station.longitude),
         )
 
-    nearest_station = min(stations, key=rank)
-    distance = haversine(lat, lon, nearest_station.latitude, nearest_station.longitude)
+    station = min(stations, key=rank)
+    return station, haversine(lat, lon, station.latitude, station.longitude)
 
+@app.get("/nearest", response_model=NearestResponse)
+def get_nearest(lat: Latitude, lon: Longitude, db: Session = Depends(get_db)):
+    """Find the soonest, then closest, station that hasn't closed.
+
+    See ``find_station`` for how it is chosen. Responds with 404 if there are none, and
+    422 if the coordinates are missing or impossible.
+    """
+    found = find_station(db, lat, lon, virginia_now())
+    if found is None:
+        raise HTTPException(status_code=404, detail="No valid stations found.")
+
+    station, distance = found
+    return {"station": station, "distance_km": round(distance, 2)}
+
+@app.get("/shortcut", response_model=ShortcutResponse, response_model_exclude_none=True)
+def get_shortcut(lat: Latitude, lon: Longitude, db: Session = Depends(get_db)):
+    """Answer the iPhone Shortcut: the same station as ``/nearest``, ready to display.
+
+    Finding nothing isn't an error here, so the Shortcut always has a message to show.
+    Responds with 422 if the coordinates are missing or impossible.
+    """
+    now = virginia_now()
+    found = find_station(db, lat, lon, now)
+    if found is None:
+        return {"found": False, "message": "No upcoming RapidPass stations were found."}
+
+    station, distance = found
     return {
-        "station": nearest_station,
-        "distance_km": round(distance, 2)
+        "found": True,
+        "message": build_message(station, distance, now),
+        "coordinates": f"{station.latitude},{station.longitude}",
     }
 
 # Serve the static frontend files
@@ -170,5 +233,5 @@ app.mount("/", StaticFiles(directory="static", html=True), name="static")
 
 if __name__ == "__main__":
     import uvicorn
-    uvicorn.run(app, host="0.0.0.0", port=9000)
+    uvicorn.run(app, host=settings.HOST, port=9000)
 

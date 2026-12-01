@@ -33,6 +33,7 @@ def run_without_redis(tmp_path):
                 env=os.environ | {
                     'PYTHONPATH': str(PROJECT_ROOT),
                     'DATABASE_URL': 'sqlite:///./rapidpass.db',
+                    'ADMIN_TOKEN': 'secret',
                     'REDIS_URL': f'redis://127.0.0.1:{port}/0',
                 },
             )
@@ -48,7 +49,7 @@ def test_sync_fails_quickly(run_without_redis):
         from main import app
         client = TestClient(app)  # not entered, so startup doesn't run
         start = time.monotonic()
-        assert client.post('/sync').status_code == 503
+        assert client.post('/sync', headers={'X-Admin-Token': 'secret'}).status_code == 503
         assert time.monotonic() - start < 15
     ''')
 

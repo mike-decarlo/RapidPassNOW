@@ -71,10 +71,24 @@ Keep the WSL window open, because WSL can shut down when idle and stop Redis.
 
 3. **Open** `http://localhost:9000`. The first start queues a sync automatically, as
    does any start when the last sync is over 24 hours old. After that the schedule syncs
-   daily at 04:00 UTC, or when you click **Sync Data (Admin)**.
+   daily at 04:00 UTC.
 
-The server listens on all network interfaces, and `/sync` has no authentication, so don't
-expose it to the internet as it is.
+The server only accepts connections from this computer unless `HOST` says otherwise.
+
+### Syncing on request
+
+Set `ADMIN_TOKEN` to a long random value before starting the app, then in PowerShell:
+
+```powershell
+Invoke-RestMethod -Method Post http://localhost:9000/sync -Headers @{"X-Admin-Token" = $env:ADMIN_TOKEN}
+```
+
+This returns once the sync is queued. Without `ADMIN_TOKEN`, only the automatic syncs run.
+
+### On an iPhone
+
+See [RapidPassNOW on an iPhone](docs/iphone-shortcut.md), which uses Apple Shortcuts and
+Tailscale rather than a browser.
 
 ### Running the processes separately
 
@@ -93,7 +107,7 @@ python scraper.py   # fetch the schedule directly
 python main.py      # serve it
 ```
 
-Syncing from the page fails after a few seconds, and starting with old data takes a few
+Syncing on request fails after a few seconds, and starting with old data takes a few
 seconds longer.
 
 ## Configuration
@@ -103,6 +117,8 @@ Set these as environment variables. `.env` files are not loaded.
 | Variable | Default | Purpose |
 |---|---|---|
 | `DATABASE_URL` | `sqlite:///./rapidpass.db` | Database. Only SQLite has been tested; others need a driver installed. |
+| `HOST` | `127.0.0.1` | Address the API listens on. Other values let other devices connect. |
+| `ADMIN_TOKEN` | none | Secret required by `/sync`. Without it `/sync` is turned off. |
 | `REDIS_URL` | `redis://localhost:6379/0` | Redis used to queue tasks |
 
 ## API
@@ -112,7 +128,8 @@ Interactive documentation is at `http://localhost:9000/docs`.
 | Endpoint | Purpose |
 |---|---|
 | `GET /nearest?lat=..&lon=..` | The soonest, then closest, station that hasn't closed. 404 if there are none, 422 for invalid coordinates. |
-| `POST /sync` | Queue a scrape. 503 if it can't be queued. |
+| `GET /shortcut?lat=..&lon=..` | The same station, as a message and coordinates for the iPhone Shortcut. |
+| `POST /sync` | Queue a scrape. Needs the `X-Admin-Token` header, otherwise 403. 503 if it can't be queued. |
 
 ## Project structure
 
@@ -123,6 +140,7 @@ Interactive documentation is at `http://localhost:9000/docs`.
 | `tasks.py`, `celery_app.py` | Background task and its schedule |
 | `database.py` | Tables and sessions |
 | `utils.py` | Distance, time and ranking helpers |
+| `shortcut.py` | The iPhone Shortcut's message |
 | `config.py` | Settings |
 | `manager.py` | Development process manager |
 | `static/index.html` | Frontend |

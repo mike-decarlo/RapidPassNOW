@@ -13,6 +13,7 @@ import subprocess
 import sys
 import threading
 import time
+from config import settings
 from watchdog.events import FileSystemEvent, FileSystemEventHandler
 from watchdog.observers import Observer
 
@@ -75,7 +76,7 @@ class RestartHandler(FileSystemEventHandler):
         """
         print("Starting processes...")
         commands = [
-            ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "9000"],
+            ["uvicorn", "main:app", "--host", settings.HOST, "--port", "9000"],
             ["celery", "-A", "celery_app", "worker", "--loglevel=info", "-P", "solo"],
             ["celery", "-A", "celery_app", "beat", "--loglevel=info"],
         ]

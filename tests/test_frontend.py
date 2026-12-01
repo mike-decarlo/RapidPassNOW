@@ -1,7 +1,6 @@
 """Checks that the static frontend matches its own markup and the API.
 
-Most read the page as text. ``formatDate`` and the sync button are executed if
-Node.js is installed. Layout is only checked through the CSS that keeps it right.
+Most read the page as text. ``formatDate`` is executed if Node.js is installed. Layout is only checked through the CSS that keeps it right.
 """
 
 import json
@@ -39,7 +38,7 @@ def test_script_only_uses_existing_elements(html):
 def test_script_only_calls_existing_endpoints(html):
     """Every path the script fetches is an API endpoint."""
     used = set(re.findall(r"fetch\([`'](/\w+)", html))
-    assert used == {'/nearest', '/sync'}
+    assert used == {'/nearest'}
     assert used <= set(app.openapi()['paths'])
 
 
@@ -89,43 +88,7 @@ def test_drive_link_is_readable(html):
     assert re.search(r'(?<!-)color: white', rule)
 
 
-def click_sync(html, fetch):
-    """Run the page's script with a stub DOM and the given fetch, then click sync.
-
-    Returns:
-        The message element's text and class, and the button's final state.
-    """
-    script = re.search(r'<script>(.*?)</script>', html, re.DOTALL).group(1)
-    code = f'''
-        const elements = {{}};
-        globalThis.document = {{ getElementById: id => elements[id] ??= {{
-            style: {{}}, addEventListener(type, handler) {{ this[type] = handler; }} }} }};
-        globalThis.fetch = {fetch};
-        {script}
-        elements['sync-btn'].click().then(() => console.log(JSON.stringify({{
-            text: syncMsg.textContent, class: syncMsg.className,
-            disabled: syncBtn.disabled, button: syncBtn.textContent }})));
-    '''
-    result = subprocess.run(
-        ['node'], input=code, capture_output=True, text=True, encoding='utf-8', check=True
-    )
-    return json.loads(result.stdout)
-
-
-@pytest.mark.skipif(not shutil.which('node'), reason='Node.js is not installed')
-@pytest.mark.parametrize('fetch, text, css_class', [
-    ("async (url, options) => ({ok: url === '/sync' && options.method === 'POST'})",
-     'Sync requested. Updated stations will appear once it finishes.', ''),
-    ("async () => ({ok: false, json: async () => ({detail: 'not now.'})})",
-     'Sync failed: not now.', 'error'),
-    # An error page that isn't JSON
-    ("async () => ({ok: false, json: async () => JSON.parse('<html>')})",
-     'Sync failed: please try again later.', 'error'),
-    ("async () => { throw new TypeError('Failed to fetch') }",
-     'Sync failed: could not reach the server.', 'error'),
-])
-def test_sync_message(html, fetch, text, css_class):
-    """The message matches what happened, and the button is usable again."""
-    assert click_sync(html, fetch) == {
-        'text': text, 'class': css_class, 'disabled': False, 'button': 'Sync Data (Admin)',
-    }
+def test_page_has_no_sync(html):
+    """Syncing needs the admin token, which must never be in the page."""
+    assert 'sync' not in re.sub('async', '', html).lower()
+    assert 'token' not in html.lower()

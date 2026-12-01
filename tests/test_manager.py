@@ -82,7 +82,7 @@ def test_start_launches_api_worker_and_beat(handler, popen):
     commands = [call.args[0] for call in popen.call_args_list]
     assert all(command[:2] == [manager.sys.executable, '-m'] for command in commands)
     api, worker, beat = (command[2:] for command in commands)
-    assert api[:2] == ['uvicorn', 'main:app'] and api[-2:] == ['--port', '9000']
+    assert api == ['uvicorn', 'main:app', '--host', '127.0.0.1', '--port', '9000']
     assert worker[:4] == ['celery', '-A', 'celery_app', 'worker']
     assert worker[-2:] == ['-P', 'solo']
     assert beat[:4] == ['celery', '-A', 'celery_app', 'beat']
@@ -177,3 +177,10 @@ def test_watched_folders(run_main):
         for call in observer.schedule.call_args_list
     }
     assert watched == {'.': False, 'static': True}
+
+
+def test_api_host_is_configurable(handler, popen):
+    """The API listens on the configured address."""
+    with patch('manager.settings.HOST', '0.0.0.0'):
+        handler.start_processes()
+    assert '0.0.0.0' in popen.call_args_list[0].args[0]
