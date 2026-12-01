@@ -25,8 +25,16 @@ The primary goal of RapidPassNOW is to simplify the commuting experience through
 - Python 3.11 or newer (tested on 3.14)
 - [Redis](https://redis.io/), for syncing. Without it the app still serves the data it has.
 
-On Windows, run Redis under WSL (`sudo apt install redis-server`, then
-`sudo service redis-server start`) or use [Memurai](https://www.memurai.com/).
+On Windows, use [Memurai](https://www.memurai.com/) or run Redis under WSL:
+
+```bash
+sudo apt update
+sudo apt install redis-server
+sudo service redis-server start
+redis-cli ping   # should print PONG
+```
+
+Keep the WSL window open, because WSL can shut down when idle and stop Redis.
 
 ## Installation
 
