@@ -104,7 +104,7 @@ Interactive documentation is at `http://localhost:9000/docs`.
 | Endpoint | Purpose |
 |---|---|
 | `GET /nearest?lat=..&lon=..` | The soonest, then closest, station that hasn't closed. 404 if there are none, 422 for invalid coordinates. |
-| `POST /sync` | Queue a scrape. 500 if it can't be queued. |
+| `POST /sync` | Queue a scrape. 503 if it can't be queued. |
 
 ## Project structure
 

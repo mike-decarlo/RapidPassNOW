@@ -111,14 +111,18 @@ def sync_data():
     """Queue a background scrape.
 
     Returns as soon as the task is queued, before the scrape has run. Responds with
-    500 if it can't be queued. If Redis is down, that takes about four seconds.
+    503 if it can't be queued. If Redis is down, that takes about four seconds. The
+    cause is printed for the operator rather than sent to the visitor.
     """
     try:
         # Trigger the Celery task instead of running it synchronously
         run_scrape_task.delay()
         return {"message": "Sync task queued"}
     except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        print(f"Could not queue sync: {e}")
+        raise HTTPException(
+            status_code=503, detail="syncing is unavailable right now. Please try again later."
+        )
 
 @app.get("/nearest", response_model=NearestResponse)
 def get_nearest(lat: Latitude, lon: Longitude, db: Session = Depends(get_db)):

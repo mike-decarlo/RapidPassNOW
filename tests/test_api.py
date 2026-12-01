@@ -29,15 +29,17 @@ def test_sync_data_queues_task(mock_delay, client):
     mock_delay.assert_called_once()
 
 @patch('tasks.run_scrape_task.delay')
-def test_sync_data_error(mock_delay, client):
-    """``/sync`` returns 500 with the error when queueing fails."""
+def test_sync_data_error(mock_delay, client, capsys):
+    """``/sync`` returns 503 when queueing fails; only the server log shows the cause."""
     # If the delay() call itself fails (e.g. Redis is down)
     mock_delay.side_effect = Exception('Redis connection error')
     
     response = client.post('/sync')
     
-    assert response.status_code == 500
-    assert 'Redis connection error' in response.json()['detail']
+    assert response.status_code == 503
+    assert 'unavailable' in response.json()['detail']
+    assert 'Redis' not in response.text
+    assert 'Redis connection error' in capsys.readouterr().out
 
 def test_get_nearest_no_stations(client):
     """``/nearest`` returns 404 when there are no stations."""

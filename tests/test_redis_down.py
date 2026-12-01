@@ -41,14 +41,14 @@ def run_without_redis(tmp_path):
 
 
 def test_sync_fails_quickly(run_without_redis):
-    """``/sync`` returns 500 within 15 seconds."""
+    """``/sync`` returns 503 within 15 seconds."""
     run_without_redis('''
         import time
         from fastapi.testclient import TestClient
         from main import app
         client = TestClient(app)  # not entered, so startup doesn't run
         start = time.monotonic()
-        assert client.post('/sync').status_code == 500
+        assert client.post('/sync').status_code == 503
         assert time.monotonic() - start < 15
     ''')
 
