@@ -1,6 +1,6 @@
 # 002: Use RapidPassNOW on an iPhone, without a browser
 
-Status: Implemented; criteria 9 and 10 waiting for the user
+Status: Implemented; in use on the iPhone (criterion 10 not yet reported)
 Supersedes: 001
 
 ## Intent (frozen on approval)
@@ -95,3 +95,10 @@ Implemented 2026-12-01 as rehearsed, without using cycle 3. Criteria 1 to 8 pass
 on the project's files: 378 tests, and a live run of a copy with its own database and
 real Redis. Criterion 7's daily schedule is covered by tests, not by waiting for 04:00
 UTC. Criteria 9 and 10 need the user's iPhone.
+
+2026-12-02: The user built the Shortcut, connected Tailscale on the iPhone, and reported
+"it works great". Checked on the PC: the API listens on 127.0.0.1:9000 only, and
+Tailscale Serve proxies to it, tailnet only. The tailnet has no exit node and no custom
+DNS, so only traffic to the PC goes through Tailscale. Criterion 9's details (cellular, no
+browser opening) and criterion 10 (error when the app is stopped) haven't been reported
+separately.
