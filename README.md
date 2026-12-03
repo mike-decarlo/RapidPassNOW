@@ -90,7 +90,7 @@ This returns once the sync is queued. Without `ADMIN_TOKEN`, only the automatic 
 See [RapidPassNOW on an iPhone](docs/iphone-shortcut.md), which uses Apple Shortcuts and
 Tailscale rather than a browser.
 
-### Starting automatically at logon
+### Starting automatically when the PC boots
 
 `start-server.ps1` starts everything with one command, for running unattended:
 
@@ -102,28 +102,36 @@ It starts WSL (whose systemd starts Redis) and keeps it running, waits for Redis
 runs `python manager.py --no-watch` from `.venv`. In that mode saving a file doesn't
 restart anything, and a process that exits is restarted after 5 seconds. If Redis
 doesn't answer within a minute the app starts anyway, without syncing. A second copy
-started from the same folder exits straight away.
+started from the same folder exits straight away, even from another Windows session.
 
 The app's output goes to `logs\server-YYYYMMDD.log`, the script's own messages to
 `logs\start-server.log`. It expects WSL Redis set up as in Requirements, in a distro
 called `Ubuntu` (`-Distro` changes that).
 
-To run it at logon, run this once in PowerShell from the project folder:
+To run it at boot, before anyone signs in, run this once in an **administrator**
+PowerShell from the project folder. It runs as your account without storing your
+password ("S4U"):
 
 ```powershell
 $dir = (Get-Location).Path
 $action = New-ScheduledTaskAction -Execute powershell.exe -WorkingDirectory $dir `
-    -Argument "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$dir\start-server.ps1`""
-$trigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
+    -Argument "-NoProfile -ExecutionPolicy Bypass -File `"$dir\start-server.ps1`""
+$trigger = New-ScheduledTaskTrigger -AtStartup
+$trigger.Delay = 'PT30S'
+$principal = New-ScheduledTaskPrincipal -UserId "$env:USERDOMAIN\$env:USERNAME" -LogonType S4U -RunLevel Limited
 $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) `
-    -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew
-Register-ScheduledTask -TaskName RapidPassNOW -Action $action -Trigger $trigger -Settings $settings
+    -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew `
+    -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1)
+Register-ScheduledTask -TaskName RapidPassNOW -Action $action -Trigger $trigger -Principal $principal -Settings $settings
 ```
 
-`Start-ScheduledTask RapidPassNOW` starts it without logging off. It runs only while you
-are logged on. Environment variables such as `ADMIN_TOKEN` must be set as user variables
-to reach it. To stop it, end the task and the processes it started (Redis keeps running in WSL until WSL
-shuts down):
+`Start-ScheduledTask RapidPassNOW` starts it without restarting. For the iPhone to reach
+it before you sign in, Tailscale must be set to run unattended. Settings such as
+`ADMIN_TOKEN` must be user environment variables to reach the task.
+
+The task runs in a separate Windows session, so its processes are only visible to an
+administrator PowerShell. To stop it, run this in one (Redis keeps running in WSL until
+WSL shuts down):
 
 ```powershell
 Stop-ScheduledTask RapidPassNOW

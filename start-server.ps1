@@ -70,15 +70,13 @@ function Wait-Redis([string]$HostName, [int]$Port, [int]$Seconds) {
     return $false
 }
 
-# One copy per project folder. The name can't contain a backslash.
-$mutexName = 'Local\RapidPassNOW-' + ($root -replace '[\\:]', '_')
-$mutex = New-Object System.Threading.Mutex($false, $mutexName)
+# One copy per project folder, across Windows sessions: the copy started at boot runs
+# in a different session from one started after signing in. Windows releases the lock
+# when this script ends, however it ends.
+$lockPath = Join-Path $logDir 'start-server.lock'
 try {
-    $owned = $mutex.WaitOne(0)
-} catch [System.Threading.AbandonedMutexException] {
-    $owned = $true  # The previous copy ended without releasing it.
-}
-if (-not $owned) {
+    $lock = [IO.File]::Open($lockPath, 'OpenOrCreate', 'ReadWrite', 'None')
+} catch [System.IO.IOException] {
     Write-Log "RapidPassNOW is already running from $root. Not starting another copy."
     exit 1
 }
@@ -97,6 +95,9 @@ $redisHost = $redisUri.Host
 
 $keepAlive = $null
 try {
+    Write-Log ("Running as {0} in Windows session {1}." -f
+        [Security.Principal.WindowsIdentity]::GetCurrent().Name,
+        (Get-Process -Id $PID).SessionId)
     Write-Log "Starting WSL distro $Distro and keeping it running."
     $keepAlive = Start-Process wsl.exe -ArgumentList '-d', $Distro, '-e', 'sleep', 'infinity' `
         -WindowStyle Hidden -PassThru
@@ -126,5 +127,5 @@ try {
     if ($keepAlive -and -not $keepAlive.HasExited) {
         Stop-Process -Id $keepAlive.Id -Force -ErrorAction SilentlyContinue
     }
-    $mutex.ReleaseMutex()
+    $lock.Dispose()
 }
