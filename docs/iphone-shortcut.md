@@ -1,7 +1,8 @@
 # RapidPassNOW on an iPhone
 
-A Home Screen icon that shows the best station and starts directions in Apple Maps. No
-browser or web page is used. The PC must be on, with `manager.py` running.
+A Home Screen icon that shows the best station and starts directions in Google Maps. No
+browser or web page is used. The PC must be on, with the server running (see README,
+"Starting automatically when the PC boots"). Install the Google Maps app on the iPhone.
 
 ## 1. Connect the phone (once)
 
@@ -33,7 +34,9 @@ Action names can differ slightly between iOS versions.
       Keep the Cancel button: Cancel stops here, OK continues to directions.
    2. Add **Get Dictionary Value**. Get the value for `coordinates` in Contents of URL.
    3. Add **If**. Set it to: the `coordinates` Dictionary Value *has any value*. Inside
-      it, Add **Show Directions** to that value, by Driving, in Maps.
+      it, Add **Show Directions** to that value, by Driving. Tap **Maps** in the action
+      and choose **Google Maps**. Don't open a Google Maps web link instead: it can open
+      Safari.
 6. Under the outer Otherwise, Add **Show Alert** with: RapidPassNOW is not available.
    Check that the PC is on and Tailscale is connected.
 
@@ -47,7 +50,9 @@ In the Shortcut's details, choose **Add to Home Screen**, and pick an icon.
 
 | What you see | What to check |
 |---|---|
-| Could not connect, or not available | PC on, `manager.py` running, Tailscale connected on both |
+| Could not connect, or not available | PC on, server running, Tailscale connected on both |
+| "Couldn't convert from Text to Dictionary" | The server isn't answering; check as above |
+| Directions open in Apple Maps | In Show Directions, tap Maps and choose Google Maps |
 | It asks for permission each time | Allow always in the Shortcut's privacy settings |
 | A restriction or content message | Leave the restriction on; another connection method is needed |
 | "No upcoming RapidPass stations" | Run `python scraper.py` on the PC |
