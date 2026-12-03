@@ -184,3 +184,85 @@ def test_api_host_is_configurable(handler, popen):
     with patch('manager.settings.HOST', '0.0.0.0'):
         handler.start_processes()
     assert '0.0.0.0' in popen.call_args_list[0].args[0]
+
+
+@pytest.fixture
+def clock():
+    """Replace the monotonic clock with one the test sets."""
+    now = [100.0]
+    with patch('manager.time.monotonic', side_effect=lambda: now[0]):
+        yield now
+
+
+def test_exited_process_is_restarted_after_delay(handler, popen, clock):
+    """A process that exits is restarted once ``RESTART_DELAY`` has passed, not before."""
+    handler.start_processes()
+    api, worker, beat = handler.processes
+    api.poll.return_value = 1
+    worker.poll.return_value = beat.poll.return_value = None
+
+    handler.restart_exited()
+    clock[0] += manager.RESTART_DELAY - 1
+    handler.restart_exited()
+    assert popen.call_count == 3
+
+    clock[0] += 1
+    handler.restart_exited()
+    assert popen.call_count == 4
+    assert popen.call_args.args[0][2:4] == ['uvicorn', 'main:app']
+    assert handler.processes[0] is not api
+    assert handler.processes[1:] == [worker, beat]
+
+
+def test_running_processes_are_left_alone(handler, popen, clock):
+    """Nothing is restarted while every process is running."""
+    handler.start_processes()
+    for process in handler.processes:
+        process.poll.return_value = None
+    for _ in range(3):
+        clock[0] += manager.RESTART_DELAY
+        handler.restart_exited()
+    assert popen.call_count == 3
+
+
+def test_no_watch_does_not_watch_files(popen):
+    """``--no-watch`` starts the processes without a file watcher and stops them on Ctrl+C."""
+    started = []
+    popen.side_effect = lambda *a, **k: started.append(MagicMock(**{'poll.return_value': None})) \
+        or started[-1]
+    with patch('manager.Observer') as observer_class, \
+            patch('manager.time.sleep', side_effect=[None, KeyboardInterrupt]):
+        manager.main(['--no-watch'])
+    observer_class.assert_not_called()
+    assert len(started) == 3
+    for process in started:
+        process.terminate.assert_called_once_with()
+
+
+def test_no_watch_restarts_crashed_process(popen, clock):
+    """In ``--no-watch`` mode the main loop restarts a process that exits."""
+    started = []
+
+    def start(*args, **kwargs):
+        """Create a running mock process; the first one (the API) crashes."""
+        started.append(MagicMock(**{'poll.return_value': 1 if not started else None}))
+        return started[-1]
+
+    def sleep(seconds):
+        """Advance the clock; stop after enough time for one restart."""
+        clock[0] += manager.RESTART_DELAY
+        if clock[0] > 100 + 3 * manager.RESTART_DELAY:
+            raise KeyboardInterrupt
+
+    popen.side_effect = start
+    with patch('manager.time.sleep', side_effect=sleep):
+        manager.main(['--no-watch'])
+    assert len(started) == 4
+
+
+def test_file_changes_ignored_with_no_watch(popen):
+    """``--no-watch`` never restarts because of a saved file."""
+    with patch('manager.time.sleep', side_effect=[None, KeyboardInterrupt]), \
+            patch.object(manager.RestartHandler, 'restart_if_changed') as restart:
+        manager.main(['--no-watch'])
+    restart.assert_not_called()

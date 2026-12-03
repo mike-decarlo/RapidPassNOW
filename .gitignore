@@ -31,3 +31,4 @@ rapidpass.db
 .vscode/
 .env
 celerybeat-schedule*
+logs/
