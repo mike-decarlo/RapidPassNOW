@@ -30,3 +30,4 @@ ENV/
 rapidpass.db
 .vscode/
 .env
+celerybeat-schedule*

@@ -5,3 +5,9 @@ beautifulsoup4
 sqlalchemy
 pydantic
 python-dateutil
+pytest
+httpx
+celery
+redis
+watchdog
+tzdata

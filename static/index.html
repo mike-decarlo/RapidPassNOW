@@ -1,10 +1,16 @@
 <!DOCTYPE html>
+<!--
+    RapidPassNOW frontend: a single page with inline styles and script, served by
+    FastAPI (main.py) at "/". Uses the browser's geolocation to call GET /nearest.
+-->
 <html lang="en">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>RapidPassNOW</title>
     <style>
+        /* Widths include padding, so the card fits narrow screens */
+        * { box-sizing: border-box; }
         body {
             font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
             display: flex;
@@ -25,7 +31,7 @@
             max-width: 400px;
             text-align: center;
         }
-        h1 { color: #007bff; margin-bottom: 1rem; }
+        h1 { color: #007bff; margin-bottom: 1rem; font-size: min(2em, 9vw); }
         p { color: #606770; margin-bottom: 1.5rem; }
         button {
             background-color: #007bff;
@@ -47,28 +53,20 @@
             border-top: 1px solid #ddd;
             display: none;
         }
-        .station-info { margin-bottom: 0.5rem; }
+        .station-info { margin-bottom: 0.5rem; overflow-wrap: anywhere; }
         .label { font-weight: bold; color: #4b4f56; }
         .drive-btn {
-            background-color: #28a745;
+            background-color: #1e7e34;
+            color: white;
+            padding: 12px 24px;
+            border-radius: 6px;
             margin-top: 1rem;
             display: block;
             text-align: center;
             text-decoration: none;
         }
-        .drive-btn:hover { background-color: #218838; }
+        .drive-btn:hover { background-color: #19692c; }
         .error { color: #dc3545; margin-top: 1rem; font-size: 0.9rem; }
-        .sync-section {
-            margin-top: 2rem;
-            font-size: 0.8rem;
-            opacity: 0.6;
-        }
-        .sync-btn {
-            background-color: #6c757d;
-            padding: 5px 10px;
-            font-size: 0.7rem;
-            width: auto;
-        }
     </style>
 </head>
 <body>
@@ -84,29 +82,31 @@
     <div id="result">
         <div class="station-info"><span class="label">Station:</span> <span id="st-city"></span>, <span id="st-desc"></span></div>
         <div class="station-info"><span class="label">County:</span> <span id="st-county"></span></div>
+        <div class="station-info"><span class="label">Date:</span> <span id="st-date"></span></div>
         <div class="station-info"><span class="label">Time:</span> <span id="st-time"></span></div>
         <div class="station-info"><span class="label">Distance:</span> <span id="st-dist"></span> km</div>
         <a id="drive-btn" href="#" target="_blank" class="drive-btn" style="display: none;">Drive There</a>
     </div>
 
-    <div class="sync-section">
-        <button id="sync-btn" class="sync-btn">Sync Data (Admin)</button>
-    </div>
 </div>
 
 <script>
     const findBtn = document.getElementById('find-btn');
-    const syncBtn = document.getElementById('sync-btn');
     const resultDiv = document.getElementById('result');
     const errorMsg = document.getElementById('error-msg');
     
     const stCity = document.getElementById('st-city');
     const stDesc = document.getElementById('st-desc');
     const stCounty = document.getElementById('st-county');
+    const stDate = document.getElementById('st-date');
     const stTime = document.getElementById('st-time');
     const stDist = document.getElementById('st-dist');
     const driveBtn = document.getElementById('drive-btn');
 
+    /**
+     * Find button: ask the browser for the user's position, then look up the
+     * nearest station. Shows a message if the position is unavailable.
+     */
     findBtn.addEventListener('click', () => {
         errorMsg.textContent = '';
         resultDiv.style.display = 'none';
@@ -146,6 +146,12 @@
         );
     });
 
+    /**
+     * Fetch the nearest station from the API and display it, or show the error.
+     * Re-enables the find button either way.
+     * @param {number} lat - Latitude in decimal degrees.
+     * @param {number} lon - Longitude in decimal degrees.
+     */
     async function fetchNearest(lat, lon) {
         try {
             const response = await fetch(`/nearest?lat=${lat}&lon=${lon}`);
@@ -163,11 +169,36 @@
         }
     }
 
+    /**
+     * Format a station date, such as "Today (Tue, Dec 1, 2026)". Today and tomorrow
+     * are judged by the date in Virginia, not the visitor's timezone.
+     * @param {string} isoDate - Date as YYYY-MM-DD.
+     * @param {Date} [now] - The current time.
+     * @returns {string}
+     */
+    function formatDate(isoDate, now = new Date()) {
+        const virginiaDate = new Intl.DateTimeFormat('en-CA', {
+            timeZone: 'America/New_York', year: 'numeric', month: '2-digit', day: '2-digit'
+        }).format(now);
+        const days = (Date.parse(isoDate) - Date.parse(virginiaDate)) / 86400000;
+        const text = new Date(isoDate).toLocaleDateString('en-US', {
+            timeZone: 'UTC', weekday: 'short', month: 'short', day: 'numeric', year: 'numeric'
+        });
+        if (days === 0) return `Today (${text})`;
+        if (days === 1) return `Tomorrow (${text})`;
+        return text;
+    }
+
+    /**
+     * Fill in and reveal the result panel.
+     * @param {{station: Object, distance_km: number}} data - The /nearest response.
+     */
     function displayResult(data) {
         const station = data.station;
         stCity.textContent = station.city;
         stDesc.textContent = station.description;
         stCounty.textContent = station.county;
+        stDate.textContent = formatDate(station.date);
         stTime.textContent = `${station.start_time} - ${station.end_time}`;
         stDist.textContent = data.distance_km;
         
@@ -177,25 +208,6 @@
         resultDiv.style.display = 'block';
     }
 
-    syncBtn.addEventListener('click', async () => {
-        syncBtn.disabled = true;
-        syncBtn.textContent = 'Syncing...';
-        errorMsg.textContent = '';
-        
-        try {
-            const response = await fetch('/sync', { method: 'POST' });
-            if (!response.ok) {
-                const errData = await response.json();
-                throw new Error(errData.detail || 'Sync failed');
-            }
-            alert('Sync successful!');
-        } catch (err) {
-            alert('Sync failed: ' + err.message);
-        } finally {
-            syncBtn.disabled = false;
-            syncBtn.textContent = 'Sync Data (Admin)';
-        }
-    });
 </script>
 
 </body>
