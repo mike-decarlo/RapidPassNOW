@@ -90,6 +90,50 @@ This returns once the sync is queued. Without `ADMIN_TOKEN`, only the automatic 
 See [RapidPassNOW on an iPhone](docs/iphone-shortcut.md), which uses Apple Shortcuts and
 Tailscale rather than a browser.
 
+### Starting automatically at logon
+
+`start-server.ps1` starts everything with one command, for running unattended:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\start-server.ps1
+```
+
+It starts WSL (whose systemd starts Redis) and keeps it running, waits for Redis, then
+runs `python manager.py --no-watch` from `.venv`. In that mode saving a file doesn't
+restart anything, and a process that exits is restarted after 5 seconds. If Redis
+doesn't answer within a minute the app starts anyway, without syncing. A second copy
+started from the same folder exits straight away.
+
+The app's output goes to `logs\server-YYYYMMDD.log`, the script's own messages to
+`logs\start-server.log`. It expects WSL Redis set up as in Requirements, in a distro
+called `Ubuntu` (`-Distro` changes that).
+
+To run it at logon, run this once in PowerShell from the project folder:
+
+```powershell
+$dir = (Get-Location).Path
+$action = New-ScheduledTaskAction -Execute powershell.exe -WorkingDirectory $dir `
+    -Argument "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$dir\start-server.ps1`""
+$trigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
+$settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) `
+    -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew
+Register-ScheduledTask -TaskName RapidPassNOW -Action $action -Trigger $trigger -Settings $settings
+```
+
+`Start-ScheduledTask RapidPassNOW` starts it without logging off. It runs only while you
+are logged on. Environment variables such as `ADMIN_TOKEN` must be set as user variables
+to reach it. To stop it, end the task and the processes it started (Redis keeps running in WSL until WSL
+shuts down):
+
+```powershell
+Stop-ScheduledTask RapidPassNOW
+Get-CimInstance Win32_Process -Filter "Name='python.exe' OR Name='wsl.exe'" |
+    Where-Object CommandLine -Match 'manager\.py --no-watch|uvicorn main:app|celery -A celery_app|sleep infinity' |
+    ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+```
+
+`Unregister-ScheduledTask RapidPassNOW` removes it.
+
 ### Running the processes separately
 
 ```bash
@@ -143,6 +187,7 @@ Interactive documentation is at `http://localhost:9000/docs`.
 | `shortcut.py` | The iPhone Shortcut's message |
 | `config.py` | Settings |
 | `manager.py` | Development process manager |
+| `start-server.ps1` | Starts Redis and the app unattended, for Task Scheduler |
 | `static/index.html` | Frontend |
 | `tests/` | Test suite |
 
