@@ -181,6 +181,7 @@ Interactive documentation is at `http://localhost:9000/docs`.
 |---|---|
 | `GET /nearest?lat=..&lon=..` | The soonest, then closest, station that hasn't closed. 404 if there are none, 422 for invalid coordinates. |
 | `GET /shortcut?lat=..&lon=..` | The same station, as a message and coordinates for the iPhone Shortcut. |
+| `GET /shortcut/choices?lat=..&lon=..` | Today's stations that haven't closed, nearest first, as labelled rows and coordinates for the iPhone Shortcut's list. |
 | `POST /sync` | Queue a scrape. Needs the `X-Admin-Token` header, otherwise 403. 503 if it can't be queued. |
 
 ## Project structure
@@ -192,7 +193,7 @@ Interactive documentation is at `http://localhost:9000/docs`.
 | `tasks.py`, `celery_app.py` | Background task and its schedule |
 | `database.py` | Tables and sessions |
 | `utils.py` | Distance, time and ranking helpers |
-| `shortcut.py` | The iPhone Shortcut's message |
+| `shortcut.py` | The iPhone Shortcut's message and list rows |
 | `config.py` | Settings |
 | `manager.py` | Development process manager |
 | `start-server.ps1` | Starts Redis and the app unattended, for Task Scheduler |

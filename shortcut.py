@@ -1,4 +1,5 @@
-"""Builds the reply for the iPhone Shortcut (``GET /shortcut``).
+"""Builds the replies for the iPhone Shortcut (``GET /shortcut`` and
+``GET /shortcut/choices``).
 
 The Shortcut only displays the message and starts directions, so wording is decided
 here and can change without editing the Shortcut. See ``docs/iphone-shortcut.md``.
@@ -82,3 +83,38 @@ def build_message(station: Station, distance_km: float, now: datetime.datetime) 
         hours,
         f"{distance_km / KM_PER_MILE:.1f} miles away (straight line)",
     ])
+
+def build_choice_label(station: Station, distance_km: float, now: datetime.datetime) -> str:
+    """Describe a station in two lines, for one row of the Shortcut's list.
+
+    Line 1 is the distance, city and whether it is open, such as
+    ``2.3 mi · Sterling · Open now until 7:00 PM``. Line 2 is the route description.
+
+    Args:
+        station: A station visiting today that hasn't closed.
+        distance_km: Straight-line distance to it.
+        now: The current time in Virginia.
+
+    Returns:
+        The label.
+    """
+    priority, _ = visit_priority(station.date, station.start_time, station.end_time, now)
+    end = format_time(station.end_time)
+    if priority == 0:
+        status = f"Open now until {end}"
+    else:
+        status = f"Opens {format_time(station.start_time)} to {end}"
+    miles = distance_km / KM_PER_MILE
+    first = f"{miles:.1f} mi · {plain_text(station.city)} · {status}"
+    return "\n".join([first, plain_text(station.description)])
+
+def build_choices_title(today: datetime.date) -> str:
+    """Title for the Shortcut's list, such as ``Today, Mon, Dec 7 · nearest first``.
+
+    Args:
+        today: Today's date in Virginia.
+
+    Returns:
+        The title.
+    """
+    return f"{format_day(today, today)} · nearest first"
