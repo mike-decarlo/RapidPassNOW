@@ -53,16 +53,46 @@ def parse_google_maps_url(url: str) -> tuple[float | None, float | None]:
         return None, None
     return lat, lon
 
+def is_marked_closed(cells: list[Tag]) -> bool:
+    """Whether the site marks a row as closed.
+
+    The site keeps a closed visit in the table, strikes its cells through and adds a
+    bold note such as "Closed For Maintenance" to the description cell.
+
+    Args:
+        cells: The row's first six cells (date to description).
+    """
+    for cell in cells:
+        for tag in [cell, *cell.find_all(True)]:
+            if 'line-through' in tag.get('style', '').lower():
+                return True
+    return cells[5].find('strong') is not None
+
+def read_description(cell: Tag) -> tuple[str, str]:
+    """Split the description cell into the route and any bold note after it.
+
+    Returns:
+        ``(route, note)``; note is empty if there is none.
+    """
+    notes = [strong.get_text() for strong in cell.find_all('strong')]
+    text = cell.get_text()
+    for note in notes:
+        text = text.replace(note, '')
+    return text.strip(), ' '.join(note.strip() for note in notes)
+
 def parse_row(row: Tag) -> dict | None:
     """Read one data row of the locations table.
 
     Columns: date, start time, end time, county, city, description, map link.
+    The returned ``closed`` and ``note`` say whether the site marks the visit closed
+    and with what note; they aren't ``Station`` fields.
 
     Args:
         row: The table row.
 
     Returns:
-        ``Station`` field values, or None if the row has too few columns, no map
+        ``Station`` field values plus ``closed`` and ``note``, or None if the row has
+        too few columns, no map
         link or an unreadable date. Coordinates are None if they can't be parsed.
     """
     cols = row.find_all('td')
@@ -73,7 +103,8 @@ def parse_row(row: Tag) -> dict | None:
     if not link or not link.has_attr('href'):
         return None
 
-    values = [col.text.strip() for col in cols[:6]]
+    values = [col.text.strip() for col in cols[:5]]
+    description, note = read_description(cols[5])
     try:
         # Dates look like 12/01/26
         date = parser.parse(values[0]).date()
@@ -88,10 +119,12 @@ def parse_row(row: Tag) -> dict | None:
         'end_time': values[2],
         'county': values[3],
         'city': values[4],
-        'description': values[5],
+        'description': description,
         'google_maps_url': link['href'],
         'latitude': latitude,
         'longitude': longitude,
+        'closed': is_marked_closed(cols[:6]),
+        'note': note,
     }
 
 def update_station(station: Station, fields: dict) -> None:
@@ -119,6 +152,10 @@ def save_stations(db: Session, scraped: list[dict], complete: bool) -> None:
     A visit is identified by its date, start time and description. Known visits are
     updated, new ones added and repeats stored once.
 
+    A visit the site marks closed is not stored, and a stored copy of it is deleted,
+    whatever its date. So is a copy saved before closed rows were recognised, with the
+    note joined onto the description.
+
     A stored visit missing from the page is treated as cancelled and deleted, but
     only if ``complete`` is true and its date is after today. Today's visits are kept
     in case the site stops listing them once they begin.
@@ -139,9 +176,20 @@ def save_stations(db: Session, scraped: list[dict], complete: bool) -> None:
 
     seen = set()
     for fields in scraped:
+        fields = dict(fields)
+        closed, note = fields.pop('closed'), fields.pop('note')
         key = (fields['date'], fields['start_time'], fields['description'])
         seen.add(key)
-        if key in stored:
+        if closed:
+            for other in list(stored):
+                if other == key or (
+                    other[:2] == key[:2] and note
+                    and other[2].startswith(key[2]) and other[2].endswith(note)
+                ):
+                    print(f"Removing closed visit: {key[0]} {stored[other].description}")
+                    db.delete(stored.pop(other))
+                    seen.add(other)
+        elif key in stored:
             update_station(stored[key], fields)
         else:
             stored[key] = Station(**fields)

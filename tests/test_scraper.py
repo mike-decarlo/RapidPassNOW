@@ -308,3 +308,83 @@ def test_duplicates_already_stored_are_removed(scrape, db_session, future_date):
     db_session.add_all([make_station(date=future_date) for _ in range(3)])
     db_session.commit()
     assert len(scrape(make_row(future_date))) == 1
+
+
+# A row the site marked closed, as on the live page on 2026-12-07 (date replaced).
+STRUCK = 'style="text-decoration:line-through; color: red;"'
+ROUTE = 'from Bradock Rd (VA 620) to VA 286 (Fairfax Co Pkwy) North'
+NOTE = 'Closed For Maintenance'
+
+
+def closed_row(date=None, strike=True, note=True):
+    """The Brentwood row as the site shows it when closed."""
+    date = (date or days_from_now(30)).strftime('%m/%d/%y')
+    style = STRUCK if strike else 'style=""'
+    cells = ''.join(f'<td {style}>{text}</td>'
+                    for text in [date, '6:00', '19:00', 'Fairfax', 'Brentwood'])
+    strong = f'<strong>{NOTE}</strong>' if note else ''
+    return (f'<tr>{cells}<td><div {style}>{ROUTE}</div>{strong}</td>'
+            f'<td><a class="btn btn-primary" href="http://maps.google.com/maps?q=38.831227,'
+            f'-77.3686111" target="_blank">Map</a></td></tr>')
+
+
+def open_row(date=None):
+    """The same visit before it closed."""
+    return make_row(date or days_from_now(30), description=ROUTE)
+
+
+def test_closed_row_is_not_stored(scrape):
+    """A row the site marks closed is left out."""
+    assert scrape(closed_row()) == []
+
+
+@pytest.mark.parametrize('days', [0, 30])
+def test_stored_visit_is_deleted_when_closed(scrape, days, virginia_clock):
+    """A visit stored while open is deleted once the site marks it closed, even today's."""
+    date = days_from_now(days)
+    assert [s.description for s in scrape(open_row(date))] == [ROUTE]
+    assert scrape(closed_row(date)) == []
+
+
+def test_copy_with_note_joined_on_is_deleted(scrape, db_session):
+    """A copy saved by the old scraper, with the note stuck onto the route, is deleted."""
+    db_session.add(make_station(description=ROUTE + NOTE))
+    db_session.commit()
+    assert scrape(closed_row(days_from_now(0))) == []
+
+
+@pytest.mark.parametrize('strike, note', [(True, False), (False, True)])
+def test_either_mark_means_closed(scrape, strike, note):
+    """Struck-through cells alone, or the bold note alone, mark a row closed."""
+    scrape(open_row())
+    assert scrape(closed_row(strike=strike, note=note)) == []
+
+
+def test_route_is_stored_without_note(scrape):
+    """A bold note is never stored as part of the description."""
+    [station] = scrape(closed_row(strike=False, note=False))
+    assert station.description == ROUTE
+    assert NOTE not in station.description
+
+
+def test_other_visits_are_untouched(scrape):
+    """Only the closed visit goes; others on the same day and time stay as they were."""
+    date = days_from_now(30)
+    other = make_row(date, description='VA 7 East to VA 28')
+    before = [(s.id, s.description) for s in scrape(open_row(date), other)]
+    after = [(s.id, s.description) for s in scrape(closed_row(date), other)]
+    assert after == [before[1]]
+
+
+def test_closed_row_does_not_stop_cancellations(scrape):
+    """A closed row isn't an unreadable one, so missing future visits are still removed."""
+    scrape(make_row(description='Cancelled'), make_row(description='Kept'))
+    assert [s.description for s in scrape(make_row(description='Kept'), closed_row())] == [
+        'Kept']
+
+
+def test_reopened_visit_is_stored_again(scrape):
+    """When the site drops the closed mark, the next sync stores the visit again."""
+    scrape(open_row())
+    scrape(closed_row())
+    assert [s.description for s in scrape(open_row())] == [ROUTE]
