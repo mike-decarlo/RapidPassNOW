@@ -32,3 +32,4 @@ rapidpass.db
 .env
 celerybeat-schedule*
 logs/
+claude-resume.txt
