@@ -23,7 +23,7 @@ from pydantic import BaseModel, ConfigDict
 from config import settings
 from database import get_db, init_db, Station, SessionLocal, SystemMetadata
 from scraper import scrape_locations
-from shortcut import build_message
+from shortcut import build_choice_label, build_choices_title, build_message
 from utils import has_closed, haversine, virginia_now, visit_priority
 from tasks import run_scrape_task
 
@@ -120,6 +120,20 @@ class ShortcutResponse(BaseModel):
     message: str
     coordinates: Optional[str] = None
 
+class ChoicesResponse(BaseModel):
+    """Today's stations for the iPhone Shortcut's list, nearest first.
+
+    ``choices`` are the rows, in order. ``coordinates`` maps each row to
+    "latitude,longitude", so the Shortcut can look up the row that was tapped. With no
+    station left today, ``found`` is false, ``message`` says so and both are empty.
+    """
+
+    found: bool
+    title: Optional[str] = None
+    message: Optional[str] = None
+    choices: list[str]
+    coordinates: dict[str, str]
+
 def require_admin(x_admin_token: Annotated[str, Header()] = "") -> None:
     """Refuse a request, with 403, unless it carries the admin token.
 
@@ -195,6 +209,36 @@ def find_station(
     station = min(stations, key=rank)
     return station, haversine(lat, lon, station.latitude, station.longitude)
 
+def find_choices(
+    db: Session, lat: float, lon: float, now: datetime.datetime
+) -> list[tuple[Station, float]]:
+    """Find today's stations that haven't closed, nearest first.
+
+    Only stations dated today in Virginia time with coordinates are considered, open
+    now or opening later today. They are sorted by straight-line distance alone, so a
+    station that opens later can come before one that is open.
+
+    Args:
+        db: Database session.
+        lat: Latitude to search from, in decimal degrees.
+        lon: Longitude to search from, in decimal degrees.
+        now: The current time in Virginia.
+
+    Returns:
+        Each station with its distance in kilometers; empty if there are none.
+    """
+    stations = db.query(Station).filter(
+        Station.date == now.date(),
+        Station.latitude.isnot(None),
+        Station.longitude.isnot(None)
+    ).all()
+    found = [
+        (station, haversine(lat, lon, station.latitude, station.longitude))
+        for station in stations
+        if not has_closed(station.date, station.start_time, station.end_time, now)
+    ]
+    return sorted(found, key=lambda pair: pair[1])
+
 @app.get("/nearest", response_model=NearestResponse)
 def get_nearest(lat: Latitude, lon: Longitude, db: Session = Depends(get_db)):
     """Find the soonest, then closest, station that hasn't closed.
@@ -226,6 +270,40 @@ def get_shortcut(lat: Latitude, lon: Longitude, db: Session = Depends(get_db)):
         "found": True,
         "message": build_message(station, distance, now),
         "coordinates": f"{station.latitude},{station.longitude}",
+    }
+
+@app.get(
+    "/shortcut/choices", response_model=ChoicesResponse, response_model_exclude_none=True
+)
+def get_shortcut_choices(lat: Latitude, lon: Longitude, db: Session = Depends(get_db)):
+    """Answer the iPhone Shortcut's list: today's stations, nearest first.
+
+    See ``find_choices`` for which stations. Each row's label is unique: a repeated one
+    gets a number added. Finding nothing isn't an error, so the Shortcut always has
+    something to show. Responds with 422 if the coordinates are missing or impossible.
+    """
+    now = virginia_now()
+    found = find_choices(db, lat, lon, now)
+    if not found:
+        return {
+            "found": False, "message": "No more RapidPass stations today.",
+            "choices": [], "coordinates": {},
+        }
+
+    coordinates: dict[str, str] = {}
+    for station, distance in found:
+        label = build_choice_label(station, distance, now)
+        first, route = label.split("\n", 1)
+        repeat = 2
+        while label in coordinates:
+            label = f"{first} ({repeat})\n{route}"
+            repeat += 1
+        coordinates[label] = f"{station.latitude},{station.longitude}"
+    return {
+        "found": True,
+        "title": build_choices_title(now.date()),
+        "choices": list(coordinates),
+        "coordinates": coordinates,
     }
 
 # Serve the static frontend files

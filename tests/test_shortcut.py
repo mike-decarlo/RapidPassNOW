@@ -146,5 +146,5 @@ def test_instructions_use_no_action_that_opens_a_page():
     text = (PROJECT_ROOT / 'docs' / 'iphone-shortcut.md').read_text(encoding='utf-8')
     actions = re.findall(r'Add \*\*(.+?)\*\*', text)
     allowed = {'Get Current Location', 'Get Contents of URL', 'Get Dictionary Value',
-               'If', 'Show Alert', 'Show Directions'}
+               'If', 'Choose from List', 'Show Alert', 'Show Directions'}
     assert actions and set(actions) <= allowed
